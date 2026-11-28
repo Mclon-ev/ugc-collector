@@ -1,0 +1,149 @@
+import json
+import tempfile
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from openpyxl import load_workbook
+
+from ugc_collector.bridge import BridgeServer
+from ugc_collector.douyin import parse_dy_comments, parse_dy_search_videos
+from ugc_collector.mtop import RiskTriggeredError, build_mtop_url, check_risk_text, is_token_error, token_of
+from ugc_collector.storage import ReviewStore
+from ugc_collector.taobao import parse_input_items, parse_rate_list
+from ugc_collector.xhs import parse_xhs_comments, parse_xhs_search_notes
+
+
+class CoreTests(unittest.TestCase):
+    def test_mtop_signing_and_risk_detection(self):
+        self.assertEqual(token_of("abcdef_1700000000000"), "abcdef")
+        url = build_mtop_url("mtop.taobao.rate.detaillist.get", "6.0", {"auctionNumId": "123", "pageNo": 1}, "abcdef", timestamp_ms=1700000000000)
+        qs = parse_qs(urlparse(url).query)
+        self.assertEqual(qs["appKey"][0], "12574478")
+        self.assertEqual(qs["t"][0], "1700000000000")
+        self.assertTrue(len(qs["sign"][0]) == 32)
+        self.assertTrue(is_token_error({"ret": ["FAIL_SYS_TOKEN_EXOIRED::令牌过期"]}))
+        with self.assertRaises(RiskTriggeredError):
+            check_risk_text("{\"ret\":[\"RGV587_ERROR::SM::哎哟喂,被挤爆啦\"]}")
+
+    def test_store_dedup_and_excel_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "test.db"
+            out_xlsx = Path(tmp) / "out.xlsx"
+            csv_path = Path(tmp) / "items.csv"
+            csv_path.write_text("item_id,name\n10001,黄金手链\n", encoding="utf-8")
+
+            items = parse_input_items(csv_path)
+            self.assertEqual(items, [{"item_id": "10001", "name": "黄金手链"}])
+
+            sample = parse_rate_list({
+                "data": {
+                    "rateList": [
+                        {
+                            "id": "r1",
+                            "userNick": "a***b",
+                            "feedbackDate": "2026-11-26",
+                            "skuValueName": "足金 16cm",
+                            "feedback": "质感很好",
+                            "appendComment": {"content": "戴了一周不掉色", "intervalDay": 7},
+                            "feedPicPathList": ["https://img.example.com/1.jpg"],
+                        }
+                    ]
+                }
+            })
+
+            store = ReviewStore(db_path)
+            try:
+                store.upsert_product("taobao", "10001", item_name="黄金手链")
+                store.upsert_reviews("taobao", "10001", sample)
+                store.upsert_reviews("taobao", "10001", sample)  # 重复写入应去重
+                summary = store.summarize("10001")
+                self.assertEqual(summary["total_reviews"], 1)
+                self.assertEqual(summary["with_images"], 1)
+                self.assertEqual(summary["with_append"], 1)
+
+                exported = store.export_excel(out_xlsx, "10001", platform="all")
+                self.assertEqual(exported, 1)
+                wb = load_workbook(out_xlsx)
+                self.assertEqual(wb.sheetnames, ["评论明细", "来源汇总"])
+                self.assertEqual(wb["评论明细"].max_row, 2)
+            finally:
+                store.close()
+
+    def test_bridge_server_roundtrip(self):
+        srv = BridgeServer(port=47859)
+        srv.start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            def worker():
+                req = urllib.request.Request(
+                    "http://127.0.0.1:47859/next",
+                    headers={"Origin": "chrome-extension://test-id"},
+                )
+                with opener.open(req, timeout=5) as resp:
+                    task = json.loads(resp.read().decode("utf-8"))
+                post = urllib.request.Request(
+                    "http://127.0.0.1:47859/result",
+                    data=json.dumps({"id": task["id"], "ok": True, "echo": task["params"]["item_id"]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Origin": "chrome-extension://test-id"},
+                    method="POST",
+                )
+                with opener.open(post, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+
+            t = threading.Thread(target=worker, daemon=True)
+            t.start()
+            res = srv.request("taobao_rate", {"item_id": "100000000001"}, timeout=5.0)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["echo"], "100000000001")
+            t.join(timeout=2)
+        finally:
+            srv.stop()
+
+    def test_xhs_parsers(self):
+        notes = parse_xhs_search_notes({
+            "data": {
+                "items": [{
+                    "id": "n1",
+                    "xsec_token": "tok1",
+                    "note_card": {"display_title": "示例足金转运珠", "type": "normal", "user": {"nickname": "用户A"}, "interact_info": {"liked_count": "88"}},
+                }]
+            }
+        })
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["note_id"], "n1")
+        comments, cur, has_more = parse_xhs_comments({
+            "data": {
+                "cursor": "c2",
+                "has_more": True,
+                "comments": [{"id": "cm1", "content": "好看", "user_info": {"nickname": "B"}, "like_count": 3, "ip_location": "浙江"}],
+            }
+        }, note_title="示例足金转运珠")
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(cur, "c2")
+        self.assertTrue(has_more)
+
+    def test_douyin_parsers(self):
+        videos = parse_dy_search_videos({
+            "data": [{
+                "aweme_info": {
+                    "aweme_id": "74000001",
+                    "desc": "示例转运珠开箱",
+                    "author": {"nickname": "博主C"},
+                    "statistics": {"digg_count": 320, "comment_count": 15},
+                }
+            }]
+        })
+        self.assertEqual(len(videos), 1)
+        self.assertEqual(videos[0]["aweme_id"], "74000001")
+        comments = parse_dy_comments({
+            "comments": [{"cid": "dc1", "text": "克重多少", "user": {"nickname": "用户D"}, "digg_count": 2, "ip_label": "浙江"}]
+        }, video_desc="示例转运珠开箱")
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(comments[0]["content"], "克重多少")
+
+
+if __name__ == "__main__":
+    unittest.main()

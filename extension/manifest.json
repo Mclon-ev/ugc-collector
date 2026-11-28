@@ -1,0 +1,50 @@
+{
+  "manifest_version": 3,
+  "name": "ugc-collector 取数桥",
+  "version": "0.1.0",
+  "description": "在已登录的 Chrome 中协助 ugc-collector 只读采集商品评论与 UGC 数据，仅向本机 127.0.0.1 回传。",
+  "permissions": [
+    "alarms",
+    "cookies",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://*.taobao.com/*",
+    "https://*.tmall.com/*",
+    "https://*.xiaohongshu.com/*",
+    "https://*.douyin.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.taobao.com/*",
+        "https://*.tmall.com/*",
+        "https://*.xiaohongshu.com/*",
+        "https://*.douyin.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.xiaohongshu.com/*"
+      ],
+      "js": ["xhs_hook.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://*.douyin.com/*"
+      ],
+      "js": ["dy_hook.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    }
+  ]
+}
