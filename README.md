@@ -46,6 +46,45 @@ env = { PYTHONUTF8 = "1" }
 ```
 并将 `SKILL.md` 放入对应插件的 `skills/ugc-collector/` 目录。
 
+#### 方式 3：接入 WorkBuddy（腾讯）
+1. **配置 MCP**：编辑 `~/.workbuddy/mcp.json`（Windows 为 `C:\Users\<用户名>\.workbuddy\mcp.json`，也可放在项目根目录 `.mcp.json`）：
+   - **macOS / Linux**：
+     ```json
+     {
+       "mcpServers": {
+         "ugc-collector": {
+           "command": "/你的实际路径/ugc-collector/scripts/ugc.sh",
+           "args": ["mcp"],
+           "env": { "PYTHONUTF8": "1" }
+         }
+       }
+     }
+     ```
+   - **Windows**（无需 Bash，直接通过 `uv` 启动）：
+     ```json
+     {
+       "mcpServers": {
+         "ugc-collector": {
+           "command": "uv",
+           "args": [
+             "run",
+             "--project",
+             "C:/你的实际路径/ugc-collector",
+             "python",
+             "-m",
+             "ugc_collector.cli",
+             "mcp"
+           ],
+           "env": { "PYTHONUTF8": "1" }
+         }
+       }
+     }
+     ```
+2. **安装 Skill**（二选一）：
+   - **手动放置**：将本目录的 `SKILL.md` 复制到 `~/.workbuddy/skills/ugc-collector/SKILL.md`（Windows 为 `C:\Users\<用户名>\.workbuddy\skills\ugc-collector\SKILL.md`，注意 `SKILL.md` 必须直接位于 `ugc-collector/` 文件夹第一层）。
+   - **客户端导入**：在 WorkBuddy 中打开 **技能 → 添加技能 → 本地导入**，选择包含 `SKILL.md` 的文件夹。
+3. **开始使用**：重启 WorkBuddy（或在设置中刷新 MCP 与技能列表），确认 Chrome 已加载 `extension/` 且登录目标平台后，即可在对话中直接输入下方「二、日常怎么用」的自然语言指令；首次可先让 WorkBuddy 执行 `ugc_doctor` 检查连通性。
+
 ---
 
 ## 二、日常怎么用（直接用自然语言对 AI 说）
