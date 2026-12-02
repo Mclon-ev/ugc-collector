@@ -9,7 +9,14 @@
 - 安装 Google Chrome 与 `uv`（Mac：`brew install uv` 或见 [uv 官网](https://docs.astral.sh/uv/)）。
 - 获取本工具目录（例如 `git clone` 到本地 `~/ugc-collector`）。
 
-### 第 2 步：在 Chrome 加载取数桥扩展（只需一次）
+### 第 2 步：一键接入 AI 助手（或让你的 AI 自动执行）
+在项目根目录运行一键安装脚本，会自动识别本机已安装的 **Codex / Antigravity / WorkBuddy**，并无损写入 MCP 与 Skill 配置：
+```bash
+./scripts/install.sh
+```
+> 也可以直接把本项目路径发给你的 AI 助手说：「帮我运行 `./scripts/install.sh` 安装 `ugc-collector`」。完成后重启或新开一个会话即可。
+
+### 第 3 步：在 Chrome 加载取数桥扩展（只需一次）
 1. Chrome 打开 `chrome://extensions`，打开右上角 **开发者模式**。
 2. 点击 **加载已解压的扩展程序**，选择本目录下的 `extension/` 文件夹。
 3. 在 Chrome 中登录日常使用的账号，并保持需要采集的平台标签页打开：
@@ -17,7 +24,7 @@
    - 小红书：`https://www.xiaohongshu.com`
    - 抖音：`https://www.douyin.com`
 
-### 第 3 步：接入你的 AI 助手（MCP + Skill）
+### 附：手动接入 AI 助手（可选，自动脚本已覆盖）
 
 #### 方式 1：接入 Codex（`~/.codex/config.toml`）
 在 `~/.codex/config.toml` 追加：
