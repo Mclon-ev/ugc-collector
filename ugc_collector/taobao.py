@@ -177,7 +177,7 @@ class BridgeTaobaoRateClient:
         if not res.get("ok"):
             raise RuntimeError(res.get("error") or "扩展桥取数失败")
         text = str(res.get("text") or "")
-        check_risk_text(text)
+        check_risk_text(text, page_url=str(res.get("page_url") or f"https://detail.tmall.com/item.htm?id={item_id}"))
         data = res.get("json") or json.loads(text)
         if is_session_expired(data):
             raise LoginRequiredError("淘宝登录状态已过期，请在 Chrome 中重新登录。")

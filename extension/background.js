@@ -105,7 +105,7 @@ async function handleTaobaoRate(params) {
     if (attempt === 0 && /FAIL_SYS.*TOKEN|ILLEGAL_ACCESS|ILEGAL_ACCESS/i.test(retStr)) {
       continue;
     }
-    return { ok: true, status: resp.status, text, json };
+    return { ok: true, status: resp.status, text, json, page_url: `https://detail.tmall.com/item.htm?id=${item_id}` };
   }
   return { ok: false, error: "MTOP token refresh failed" };
 }
@@ -217,13 +217,13 @@ async function handleXhsSearch(params) {
       });
       const items = res && res[0] ? res[0].result : [];
       if (Array.isArray(items) && items.length > 0) {
-        return { ok: true, status: 200, text: "", json: { success: true, data: { items } } };
+        return { ok: true, status: 200, text: "", json: { success: true, data: { items } }, page_url: targetUrl };
       }
     } catch {}
     await new Promise((r) => setTimeout(r, 500));
   }
 
-  return { ok: false, error: `搜索页未渲染出关键词 "${keyword}" 的笔记列表，请确认小红书已正常登录且无验证码。` };
+  return { ok: false, error: `搜索页未渲染出关键词 "${keyword}" 的笔记列表，请确认小红书已正常登录且无验证码（页面地址：${targetUrl}）。` };
 }
 
 async function handleXhsComments(params) {
@@ -373,7 +373,9 @@ async function handleXhsComments(params) {
       } catch {}
       return { ok: false, error: `打开笔记 ${note_id} 后未捕获到评论接口响应 (${JSON.stringify(diag)})` };
     }
-    return { ok: true, status: 200, text: JSON.stringify(captured), json: captured };
+    let activePageUrl = "";
+    try { activePageUrl = (await chrome.tabs.get(activeTabId))?.url || ""; } catch {}
+    return { ok: true, status: 200, text: JSON.stringify(captured), json: captured, page_url: activePageUrl };
   } finally {
     // 清理本次点击意外弹出的新标签页，确保浏览器只保留原有标签
     try {
@@ -444,12 +446,12 @@ async function handleDySearch(params) {
         },
       });
       if (res && res[0] && res[0].result && res[0].result.items.length > 0) {
-        return { ok: true, status: 200, text: "", json: { data: res[0].result.items, source: res[0].result.source } };
+        return { ok: true, status: 200, text: "", json: { data: res[0].result.items, source: res[0].result.source }, page_url: targetUrl };
       }
     } catch {}
     await new Promise((r) => setTimeout(r, 600));
   }
-  return { ok: false, error: `抖音搜索页未捕获到关键词 "${keyword}" 的视频列表，请确认已登录且页面无验证码弹窗。` };
+  return { ok: false, error: `抖音搜索页未捕获到关键词 "${keyword}" 的视频列表，请确认已登录且页面无验证码弹窗（页面地址：${targetUrl}）。` };
 }
 
 async function handleDyComments(params) {
@@ -505,9 +507,9 @@ async function handleDyComments(params) {
   }
 
   if (!captured) {
-    return { ok: false, error: `打开抖音视频 ${aweme_id} 后未捕获到评论响应，请确认页面无验证码且视频有评论。` };
+    return { ok: false, error: `打开抖音视频 ${aweme_id} 后未捕获到评论响应，请确认页面无验证码且视频有评论（页面地址：https://www.douyin.com/video/${aweme_id}）。` };
   }
-  return { ok: true, status: 200, text: JSON.stringify(captured), json: captured };
+  return { ok: true, status: 200, text: JSON.stringify(captured), json: captured, page_url: `https://www.douyin.com/video/${aweme_id}` };
 }
 
 const platformPolling = { taobao: false, xhs: false, douyin: false };

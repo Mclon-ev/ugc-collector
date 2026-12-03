@@ -81,7 +81,7 @@ class BridgeDouyinClient:
             raise RuntimeError(res.get("error") or "抖音搜索失败")
         text = str(res.get("text") or "")
         if text:
-            check_risk_text(text)
+            check_risk_text(text, page_url=str(res.get("page_url") or ""))
         data = res.get("json") or json.loads(text)
         return parse_dy_search_videos(data)
 
@@ -91,6 +91,6 @@ class BridgeDouyinClient:
             raise RuntimeError(res.get("error") or "抖音评论抓取失败")
         text = str(res.get("text") or "")
         if text:
-            check_risk_text(text)
+            check_risk_text(text, page_url=str(res.get("page_url") or ""))
         data = res.get("json") or json.loads(text)
         return parse_dy_comments(data, video_desc=video_desc)

@@ -78,7 +78,7 @@ class BridgeXhsClient:
         if not res.get("ok"):
             raise RuntimeError(res.get("error") or "小红书搜索失败")
         text = str(res.get("text") or "")
-        check_risk_text(text)
+        check_risk_text(text, page_url=str(res.get("page_url") or ""))
         data = res.get("json") or json.loads(text)
         if not data.get("success", True) and data.get("code") not in (0, None):
             raise RuntimeError(f"小红书接口返回异常：{data.get('msg') or data}")

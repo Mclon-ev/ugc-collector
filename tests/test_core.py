@@ -152,6 +152,17 @@ class CoreTests(unittest.TestCase):
             release_bridge(47860)
             release_bridge(47860)
 
+    def test_risk_text_outputs_verify_url(self):
+        from ugc_collector.mtop import RiskTriggeredError, check_risk_text
+
+        with self.assertRaises(RiskTriggeredError) as ctx1:
+            check_risk_text('{"ret":["RGV587_ERROR::SM"],"data":{"url":"https://h5api.m.taobao.com/verify/123?a=1\\u0026b=2"}}')
+        self.assertIn("https://h5api.m.taobao.com/verify/123?a=1&b=2", str(ctx1.exception))
+
+        with self.assertRaises(RiskTriggeredError) as ctx2:
+            check_risk_text('{"msg":"请完成滑块验证"}', page_url="https://www.xiaohongshu.com/search_result?keyword=test")
+        self.assertIn("https://www.xiaohongshu.com/search_result?keyword=test", str(ctx2.exception))
+
     def test_xhs_parsers(self):
         notes = parse_xhs_search_notes({
             "data": {
