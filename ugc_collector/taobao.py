@@ -12,7 +12,7 @@ import browser_cookie3
 from curl_cffi import requests
 from openpyxl import load_workbook
 
-from .bridge import BridgeServer
+from .bridge import acquire_bridge, release_bridge
 from .mtop import (
     LoginRequiredError,
     build_mtop_url,
@@ -156,11 +156,11 @@ class BridgeTaobaoRateClient:
     """通过 Chrome 扩展取数桥在浏览器上下文中抓淘宝评论（无需直接读 Chrome Cookie 数据库）。"""
 
     def __init__(self, port: int = 47851) -> None:
-        self.bridge = BridgeServer(port=port)
-        self.bridge.start()
+        self._port = port
+        self.bridge = acquire_bridge(port=port)
 
     def close(self) -> None:
-        self.bridge.stop()
+        release_bridge(self._port)
 
     def doctor(self, timeout: float = 35.0) -> dict[str, Any]:
         res = self.bridge.request("taobao_doctor", {}, timeout=timeout)

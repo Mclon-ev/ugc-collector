@@ -6,7 +6,7 @@ import random
 import time
 from typing import Any
 
-from .bridge import BridgeServer
+from .bridge import acquire_bridge, release_bridge
 from .mtop import check_risk_text
 
 
@@ -63,11 +63,11 @@ def parse_dy_comments(resp_json: dict[str, Any], video_desc: str = "") -> list[d
 
 class BridgeDouyinClient:
     def __init__(self, port: int = 47851) -> None:
-        self.bridge = BridgeServer(port=port)
-        self.bridge.start()
+        self._port = port
+        self.bridge = acquire_bridge(port=port)
 
     def close(self) -> None:
-        self.bridge.stop()
+        release_bridge(self._port)
 
     def doctor(self, timeout: float = 35.0) -> dict[str, Any]:
         res = self.bridge.request("dy_doctor", {}, timeout=timeout)

@@ -6,7 +6,7 @@ import random
 import time
 from typing import Any
 
-from .bridge import BridgeServer
+from .bridge import acquire_bridge, release_bridge
 from .mtop import check_risk_text
 
 
@@ -61,11 +61,11 @@ def parse_xhs_comments(resp_json: dict[str, Any], note_title: str = "") -> tuple
 
 class BridgeXhsClient:
     def __init__(self, port: int = 47851) -> None:
-        self.bridge = BridgeServer(port=port)
-        self.bridge.start()
+        self._port = port
+        self.bridge = acquire_bridge(port=port)
 
     def close(self) -> None:
-        self.bridge.stop()
+        release_bridge(self._port)
 
     def doctor(self, timeout: float = 35.0) -> dict[str, Any]:
         res = self.bridge.request("xhs_doctor", {}, timeout=timeout)

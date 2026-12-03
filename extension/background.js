@@ -470,39 +470,51 @@ async function handleDyComments(params) {
   return { ok: true, status: 200, text: JSON.stringify(captured), json: captured };
 }
 
-let polling = false;
-async function pollOnce() {
-  if (polling) return;
-  polling = true;
+const platformPolling = { taobao: false, xhs: false, douyin: false };
+
+async function runTask(task) {
+  let result;
+  try {
+    if (task.kind === "taobao_doctor") result = await handleTaobaoDoctor();
+    else if (task.kind === "taobao_rate") result = await handleTaobaoRate(task.params || {});
+    else if (task.kind === "xhs_doctor") result = await handleXhsDoctor();
+    else if (task.kind === "xhs_search") result = await handleXhsSearch(task.params || {});
+    else if (task.kind === "xhs_comments") result = await handleXhsComments(task.params || {});
+    else if (task.kind === "dy_doctor") result = await handleDyDoctor();
+    else if (task.kind === "dy_search") result = await handleDySearch(task.params || {});
+    else if (task.kind === "dy_comments") result = await handleDyComments(task.params || {});
+    else result = { ok: false, error: `Unknown task kind: ${task.kind}` };
+  } catch (err) {
+    result = { ok: false, error: String(err) };
+  }
+  await fetch(`${BRIDGE_URL}/result`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: task.id, ...result }),
+  }).catch(() => {});
+}
+
+async function pollPlatform(platform) {
+  if (platformPolling[platform]) return;
+  platformPolling[platform] = true;
   try {
     for (let i = 0; i < 10; i++) {
-      const res = await fetch(`${BRIDGE_URL}/next`).catch(() => null);
-      if (!res || res.status === 204) break;
-      if (!res.ok) break;
+      const res = await fetch(`${BRIDGE_URL}/next?platform=${platform}`).catch(() => null);
+      if (!res || res.status === 204 || !res.ok) break;
       const task = await res.json();
-      let result;
-      try {
-        if (task.kind === "taobao_doctor") result = await handleTaobaoDoctor();
-        else if (task.kind === "taobao_rate") result = await handleTaobaoRate(task.params || {});
-        else if (task.kind === "xhs_doctor") result = await handleXhsDoctor();
-        else if (task.kind === "xhs_search") result = await handleXhsSearch(task.params || {});
-        else if (task.kind === "xhs_comments") result = await handleXhsComments(task.params || {});
-        else if (task.kind === "dy_doctor") result = await handleDyDoctor();
-        else if (task.kind === "dy_search") result = await handleDySearch(task.params || {});
-        else if (task.kind === "dy_comments") result = await handleDyComments(task.params || {});
-        else result = { ok: false, error: `Unknown task kind: ${task.kind}` };
-      } catch (err) {
-        result = { ok: false, error: String(err) };
-      }
-      await fetch(`${BRIDGE_URL}/result`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: task.id, ...result }),
-      }).catch(() => {});
+      await runTask(task);
     }
   } finally {
-    polling = false;
+    platformPolling[platform] = false;
   }
+}
+
+async function pollOnce() {
+  await Promise.all([
+    pollPlatform("taobao"),
+    pollPlatform("xhs"),
+    pollPlatform("douyin"),
+  ]);
 }
 
 chrome.runtime.onMessage.addListener((msg) => {
