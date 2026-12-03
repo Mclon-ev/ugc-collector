@@ -105,7 +105,7 @@ async function handleTaobaoRate(params) {
     if (attempt === 0 && /FAIL_SYS.*TOKEN|ILLEGAL_ACCESS|ILEGAL_ACCESS/i.test(retStr)) {
       continue;
     }
-    return { ok: true, status: resp.status, text, json };
+    return { ok: true, status: resp.status, text, json, page_url: `https://detail.tmall.com/item.htm?id=${item_id}` };
   }
   return { ok: false, error: "MTOP token refresh failed" };
 }
@@ -217,131 +217,173 @@ async function handleXhsSearch(params) {
       });
       const items = res && res[0] ? res[0].result : [];
       if (Array.isArray(items) && items.length > 0) {
-        return { ok: true, status: 200, text: "", json: { success: true, data: { items } } };
+        return { ok: true, status: 200, text: "", json: { success: true, data: { items } }, page_url: targetUrl };
       }
     } catch {}
     await new Promise((r) => setTimeout(r, 500));
   }
 
-  return { ok: false, error: `搜索页未渲染出关键词 "${keyword}" 的笔记列表，请确认小红书已正常登录且无验证码。` };
+  return { ok: false, error: `搜索页未渲染出关键词 "${keyword}" 的笔记列表，请确认小红书已正常登录且无验证码（页面地址：${targetUrl}）。` };
 }
 
 async function handleXhsComments(params) {
   const { note_id } = params;
   const tabId = await getXhsTabId();
+  const beforeTabs = await chrome.tabs.query({ url: "https://*.xiaohongshu.com/*" });
+  const beforeTabIds = new Set(beforeTabs.map((t) => t.id));
   let clicked = false;
+  let activeTabId = tabId;
+
   try {
-    const res = await chrome.scripting.executeScript({
-      target: { tabId },
-      world: "MAIN",
-      func: (nid) => {
-        window.__ugcXhsComments = window.__ugcXhsComments || {};
-        delete window.__ugcXhsComments[nid];
-        // 必须点带 xsec_token 的可见封面 a.cover（打开页内弹窗），绝不能点隐藏的无 token /explore/ SEO 链接
-        let target = null;
-        for (const sec of document.querySelectorAll("section.note-item")) {
-          if (sec.querySelector(`a[href*="${nid}"]`)) {
-            target = sec.querySelector("a.cover[href]") || sec.querySelector(`a[href*="${nid}"][href*="xsec_token"]`) || sec.querySelector("a.cover");
-            break;
-          }
+    // 若卡片尚未渲染在当前视口，最多向下滚动 3 次触发懒加载
+    let clickRes = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const res = await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          func: (nid, shouldScroll) => {
+            window.__ugcXhsComments = window.__ugcXhsComments || {};
+            delete window.__ugcXhsComments[nid];
+            let secFound = null;
+            for (const sec of document.querySelectorAll("section.note-item")) {
+              if (sec.querySelector(`a[href*="${nid}"]`)) {
+                secFound = sec;
+                break;
+              }
+            }
+            if (!secFound) {
+              if (shouldScroll) window.scrollBy(0, Math.round(window.innerHeight * 0.8));
+              return { ok: false, error: `当前页面未找到笔记 ${nid} 的可见封面卡片` };
+            }
+            const target = secFound.querySelector("a.cover[href]") || secFound.querySelector(`a[href*="${nid}"][href*="xsec_token"]`) || secFound.querySelector("a.cover");
+            if (!target) return { ok: false, error: `当前页面未找到笔记 ${nid} 的可见封面卡片` };
+            for (const a of secFound.querySelectorAll("a[target]")) a.removeAttribute("target");
+            const origOpen = window.open;
+            window.open = (url) => {
+              if (url) location.assign(url);
+              return window;
+            };
+            try {
+              target.click();
+            } finally {
+              window.open = origOpen;
+            }
+            return { ok: true, href: target.getAttribute("href") || "" };
+          },
+          args: [note_id, attempt < 3],
+        });
+        clickRes = res && res[0] ? res[0].result : null;
+        if (clickRes && clickRes.ok) {
+          clicked = true;
+          break;
         }
-        if (!target) return { ok: false, error: `当前页面未找到笔记 ${nid} 的可见封面卡片` };
-        target.removeAttribute("target");
-        target.click();
-        return { ok: true, href: target.getAttribute("href") || "" };
-      },
-      args: [note_id],
-    });
-    const r = res && res[0] ? res[0].result : null;
-    if (r && !r.ok) return r;
-    clicked = true;
-  } catch (e) {
-    // 如果点击触发了整页跳转，等待新页面加载后继续读取 xhs_hook.js 捕获的数据
-    clicked = true;
-  }
-
-  const deadline = Date.now() + 6000;
-  let captured = null;
-  while (clicked && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 500));
-    try {
-      const res = await chrome.scripting.executeScript({
-        target: { tabId },
-        world: "MAIN",
-        func: (nid) => {
-          const data = window.__ugcXhsComments ? window.__ugcXhsComments[nid] : null;
-          if (data) return { source: "hook", data };
-
-          // 兜底：直接从已打开的笔记详情弹窗 DOM 读取评论
-          const container = document.querySelector("#noteContainer, .note-container, .note-detail-mask");
-          if (!container) return null;
-          const items = container.querySelectorAll(".comment-item, [class*='comment-item']");
-          const noComment = container.querySelector(".no-comments, [class*='no-comments']");
-          if (!items.length && !noComment) return null;
-
-          const comments = [];
-          let idx = 0;
-          for (const el of items) {
-            idx += 1;
-            const content = (el.querySelector(".content, .note-text, [class*='comment-content']")?.textContent || "").trim();
-            if (!content) continue;
-            const nick = (el.querySelector(".author-wrapper .name, .name, [class*='author'] a")?.textContent || "").trim();
-            const date = (el.querySelector(".date, .info .time, [class*='date']")?.textContent || "").trim();
-            const like = (el.querySelector(".like .count, .count")?.textContent || "0").trim();
-            const cid = el.getAttribute("id") || `${nid}_${idx}`;
-            comments.push({
-              id: cid,
-              content,
-              create_time: date,
-              like_count: like,
-              user_info: { nickname: nick },
-              ip_location: "",
-              pictures: [],
-            });
-          }
-          return { source: "dom", data: { success: true, data: { comments, cursor: "", has_more: false } } };
-        },
-        args: [note_id],
-      });
-      if (res && res[0] && res[0].result) {
-        captured = res[0].result.data;
+      } catch (e) {
+        // 如果点击触发了整页跳转，等待新页面加载后继续读取 xhs_hook.js 捕获的数据
+        clicked = true;
         break;
       }
-    } catch {}
-  }
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    if (!clicked && clickRes && !clickRes.ok) return clickRes;
 
-  // 关闭详情弹窗（回到搜索列表以便下一篇）
-  try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      world: "MAIN",
-      func: (nid) => {
-        const closeBtn = document.querySelector(".close-circle, .close-box, [class*='close-icon']");
-        if (closeBtn) closeBtn.click();
-        else if (location.pathname.includes(`/explore/${nid}`) || location.pathname.includes(`/search_result/${nid}`)) history.back();
-      },
-      args: [note_id],
-    });
-  } catch {}
+    const deadline = Date.now() + 6000;
+    let captured = null;
+    while (clicked && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 500));
+      const nowTabs = await chrome.tabs.query({ url: "https://*.xiaohongshu.com/*" });
+      const spawned = nowTabs.find((t) => !beforeTabIds.has(t.id));
+      if (spawned) activeTabId = spawned.id;
+      try {
+        const res = await chrome.scripting.executeScript({
+          target: { tabId: activeTabId },
+          world: "MAIN",
+          func: (nid) => {
+            const data = window.__ugcXhsComments ? window.__ugcXhsComments[nid] : null;
+            if (data) return { source: "hook", data };
 
-  if (!captured) {
-    let diag = {};
+            // 兜底：直接从已打开的笔记详情弹窗 DOM 读取评论
+            const container = document.querySelector("#noteContainer, .note-container, .note-detail-mask");
+            if (!container) return null;
+            const items = container.querySelectorAll(".comment-item, [class*='comment-item']");
+            const noComment = container.querySelector(".no-comments, [class*='no-comments']");
+            if (!items.length && !noComment) return null;
+
+            const comments = [];
+            let idx = 0;
+            for (const el of items) {
+              idx += 1;
+              const content = (el.querySelector(".content, .note-text, [class*='comment-content']")?.textContent || "").trim();
+              if (!content) continue;
+              const nick = (el.querySelector(".author-wrapper .name, .name, [class*='author'] a")?.textContent || "").trim();
+              const date = (el.querySelector(".date, .info .time, [class*='date']")?.textContent || "").trim();
+              const like = (el.querySelector(".like .count, .count")?.textContent || "0").trim();
+              const cid = el.getAttribute("id") || `${nid}_${idx}`;
+              comments.push({
+                id: cid,
+                content,
+                create_time: date,
+                like_count: like,
+                user_info: { nickname: nick },
+                ip_location: "",
+                pictures: [],
+              });
+            }
+            return { source: "dom", data: { success: true, data: { comments, cursor: "", has_more: false } } };
+          },
+          args: [note_id],
+        });
+        if (res && res[0] && res[0].result) {
+          captured = res[0].result.data;
+          break;
+        }
+      } catch {}
+    }
+
+    // 关闭详情弹窗（回到搜索列表以便下一篇）
+    if (activeTabId === tabId) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          func: (nid) => {
+            const closeBtn = document.querySelector(".close-circle, .close-box, [class*='close-icon']");
+            if (closeBtn) closeBtn.click();
+            else if (location.pathname.includes(`/explore/${nid}`) || location.pathname.includes(`/search_result/${nid}`)) history.back();
+          },
+          args: [note_id],
+        });
+      } catch {}
+    }
+
+    if (!captured) {
+      let diag = {};
+      try {
+        const dRes = await chrome.scripting.executeScript({
+          target: { tabId: activeTabId },
+          world: "MAIN",
+          func: () => ({
+            url: location.href,
+            hasNoteContainer: Boolean(document.querySelector("#noteContainer, .note-container, .note-detail-mask")),
+            commentEls: document.querySelectorAll("[class*='comment']").length,
+            hookKeys: Object.keys(window.__ugcXhsComments || {}),
+          }),
+        });
+        diag = dRes && dRes[0] ? dRes[0].result : {};
+      } catch {}
+      return { ok: false, error: `打开笔记 ${note_id} 后未捕获到评论接口响应 (${JSON.stringify(diag)})` };
+    }
+    let activePageUrl = "";
+    try { activePageUrl = (await chrome.tabs.get(activeTabId))?.url || ""; } catch {}
+    return { ok: true, status: 200, text: JSON.stringify(captured), json: captured, page_url: activePageUrl };
+  } finally {
+    // 清理本次点击意外弹出的新标签页，确保浏览器只保留原有标签
     try {
-      const dRes = await chrome.scripting.executeScript({
-        target: { tabId },
-        world: "MAIN",
-        func: () => ({
-          url: location.href,
-          hasNoteContainer: Boolean(document.querySelector("#noteContainer, .note-container, .note-detail-mask")),
-          commentEls: document.querySelectorAll("[class*='comment']").length,
-          hookKeys: Object.keys(window.__ugcXhsComments || {}),
-        }),
-      });
-      diag = dRes && dRes[0] ? dRes[0].result : {};
+      const afterTabs = await chrome.tabs.query({ url: "https://*.xiaohongshu.com/*" });
+      const extraIds = afterTabs.filter((t) => !beforeTabIds.has(t.id)).map((t) => t.id);
+      if (extraIds.length) await chrome.tabs.remove(extraIds);
     } catch {}
-    return { ok: false, error: `打开笔记 ${note_id} 后未捕获到评论接口响应 (${JSON.stringify(diag)})` };
   }
-  return { ok: true, status: 200, text: JSON.stringify(captured), json: captured };
 }
 
 async function getDyTabId() {
@@ -404,12 +446,12 @@ async function handleDySearch(params) {
         },
       });
       if (res && res[0] && res[0].result && res[0].result.items.length > 0) {
-        return { ok: true, status: 200, text: "", json: { data: res[0].result.items, source: res[0].result.source } };
+        return { ok: true, status: 200, text: "", json: { data: res[0].result.items, source: res[0].result.source }, page_url: targetUrl };
       }
     } catch {}
     await new Promise((r) => setTimeout(r, 600));
   }
-  return { ok: false, error: `抖音搜索页未捕获到关键词 "${keyword}" 的视频列表，请确认已登录且页面无验证码弹窗。` };
+  return { ok: false, error: `抖音搜索页未捕获到关键词 "${keyword}" 的视频列表，请确认已登录且页面无验证码弹窗（页面地址：${targetUrl}）。` };
 }
 
 async function handleDyComments(params) {
@@ -465,44 +507,56 @@ async function handleDyComments(params) {
   }
 
   if (!captured) {
-    return { ok: false, error: `打开抖音视频 ${aweme_id} 后未捕获到评论响应，请确认页面无验证码且视频有评论。` };
+    return { ok: false, error: `打开抖音视频 ${aweme_id} 后未捕获到评论响应，请确认页面无验证码且视频有评论（页面地址：https://www.douyin.com/video/${aweme_id}）。` };
   }
-  return { ok: true, status: 200, text: JSON.stringify(captured), json: captured };
+  return { ok: true, status: 200, text: JSON.stringify(captured), json: captured, page_url: `https://www.douyin.com/video/${aweme_id}` };
 }
 
-let polling = false;
-async function pollOnce() {
-  if (polling) return;
-  polling = true;
+const platformPolling = { taobao: false, xhs: false, douyin: false };
+
+async function runTask(task) {
+  let result;
+  try {
+    if (task.kind === "taobao_doctor") result = await handleTaobaoDoctor();
+    else if (task.kind === "taobao_rate") result = await handleTaobaoRate(task.params || {});
+    else if (task.kind === "xhs_doctor") result = await handleXhsDoctor();
+    else if (task.kind === "xhs_search") result = await handleXhsSearch(task.params || {});
+    else if (task.kind === "xhs_comments") result = await handleXhsComments(task.params || {});
+    else if (task.kind === "dy_doctor") result = await handleDyDoctor();
+    else if (task.kind === "dy_search") result = await handleDySearch(task.params || {});
+    else if (task.kind === "dy_comments") result = await handleDyComments(task.params || {});
+    else result = { ok: false, error: `Unknown task kind: ${task.kind}` };
+  } catch (err) {
+    result = { ok: false, error: String(err) };
+  }
+  await fetch(`${BRIDGE_URL}/result`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: task.id, ...result }),
+  }).catch(() => {});
+}
+
+async function pollPlatform(platform) {
+  if (platformPolling[platform]) return;
+  platformPolling[platform] = true;
   try {
     for (let i = 0; i < 10; i++) {
-      const res = await fetch(`${BRIDGE_URL}/next`).catch(() => null);
-      if (!res || res.status === 204) break;
-      if (!res.ok) break;
+      const res = await fetch(`${BRIDGE_URL}/next?platform=${platform}`).catch(() => null);
+      if (!res || res.status === 204 || !res.ok) break;
       const task = await res.json();
-      let result;
-      try {
-        if (task.kind === "taobao_doctor") result = await handleTaobaoDoctor();
-        else if (task.kind === "taobao_rate") result = await handleTaobaoRate(task.params || {});
-        else if (task.kind === "xhs_doctor") result = await handleXhsDoctor();
-        else if (task.kind === "xhs_search") result = await handleXhsSearch(task.params || {});
-        else if (task.kind === "xhs_comments") result = await handleXhsComments(task.params || {});
-        else if (task.kind === "dy_doctor") result = await handleDyDoctor();
-        else if (task.kind === "dy_search") result = await handleDySearch(task.params || {});
-        else if (task.kind === "dy_comments") result = await handleDyComments(task.params || {});
-        else result = { ok: false, error: `Unknown task kind: ${task.kind}` };
-      } catch (err) {
-        result = { ok: false, error: String(err) };
-      }
-      await fetch(`${BRIDGE_URL}/result`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: task.id, ...result }),
-      }).catch(() => {});
+      await runTask(task);
     }
   } finally {
-    polling = false;
+    platformPolling[platform] = false;
   }
+}
+
+async function pollOnce() {
+  await Promise.all([
+    pollPlatform("taobao"),
+    pollPlatform("xhs"),
+    pollPlatform("douyin"),
+  ]);
 }
 
 chrome.runtime.onMessage.addListener((msg) => {

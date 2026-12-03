@@ -12,7 +12,7 @@ import browser_cookie3
 from curl_cffi import requests
 from openpyxl import load_workbook
 
-from .bridge import BridgeServer
+from .bridge import acquire_bridge, release_bridge
 from .mtop import (
     LoginRequiredError,
     build_mtop_url,
@@ -156,11 +156,11 @@ class BridgeTaobaoRateClient:
     """通过 Chrome 扩展取数桥在浏览器上下文中抓淘宝评论（无需直接读 Chrome Cookie 数据库）。"""
 
     def __init__(self, port: int = 47851) -> None:
-        self.bridge = BridgeServer(port=port)
-        self.bridge.start()
+        self._port = port
+        self.bridge = acquire_bridge(port=port)
 
     def close(self) -> None:
-        self.bridge.stop()
+        release_bridge(self._port)
 
     def doctor(self, timeout: float = 35.0) -> dict[str, Any]:
         res = self.bridge.request("taobao_doctor", {}, timeout=timeout)
@@ -177,7 +177,7 @@ class BridgeTaobaoRateClient:
         if not res.get("ok"):
             raise RuntimeError(res.get("error") or "扩展桥取数失败")
         text = str(res.get("text") or "")
-        check_risk_text(text)
+        check_risk_text(text, page_url=str(res.get("page_url") or f"https://detail.tmall.com/item.htm?id={item_id}"))
         data = res.get("json") or json.loads(text)
         if is_session_expired(data):
             raise LoginRequiredError("淘宝登录状态已过期，请在 Chrome 中重新登录。")

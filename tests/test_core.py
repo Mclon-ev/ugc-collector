@@ -102,6 +102,67 @@ class CoreTests(unittest.TestCase):
         finally:
             srv.stop()
 
+    def test_shared_bridge_and_platform_queues(self):
+        from ugc_collector.bridge import acquire_bridge, release_bridge
+
+        b1 = acquire_bridge(port=47860)
+        b2 = acquire_bridge(port=47860)
+        self.assertIs(b1, b2)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            def pull_and_reply(platform: str, expected_kind: str):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:47860/next?platform={platform}",
+                    headers={"Origin": "chrome-extension://test-id"},
+                )
+                with opener.open(req, timeout=5) as resp:
+                    task = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(task["kind"], expected_kind)
+                post = urllib.request.Request(
+                    "http://127.0.0.1:47860/result",
+                    data=json.dumps({"id": task["id"], "ok": True, "platform": platform}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Origin": "chrome-extension://test-id"},
+                    method="POST",
+                )
+                with opener.open(post, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+
+            t1 = threading.Thread(target=pull_and_reply, args=("xhs", "xhs_search"), daemon=True)
+            t2 = threading.Thread(target=pull_and_reply, args=("douyin", "dy_search"), daemon=True)
+            t1.start()
+            t2.start()
+
+            results = {}
+
+            def run_req(key, kind):
+                results[key] = b1.request(kind, {"keyword": "test"}, timeout=5.0)
+
+            r1 = threading.Thread(target=run_req, args=("xhs", "xhs_search"), daemon=True)
+            r2 = threading.Thread(target=run_req, args=("dy", "dy_search"), daemon=True)
+            r1.start()
+            r2.start()
+            r1.join(timeout=5)
+            r2.join(timeout=5)
+            t1.join(timeout=2)
+            t2.join(timeout=2)
+
+            self.assertEqual(results["xhs"]["platform"], "xhs")
+            self.assertEqual(results["dy"]["platform"], "douyin")
+        finally:
+            release_bridge(47860)
+            release_bridge(47860)
+
+    def test_risk_text_outputs_verify_url(self):
+        from ugc_collector.mtop import RiskTriggeredError, check_risk_text
+
+        with self.assertRaises(RiskTriggeredError) as ctx1:
+            check_risk_text('{"ret":["RGV587_ERROR::SM"],"data":{"url":"https://h5api.m.taobao.com/verify/123?a=1\\u0026b=2"}}')
+        self.assertIn("https://h5api.m.taobao.com/verify/123?a=1&b=2", str(ctx1.exception))
+
+        with self.assertRaises(RiskTriggeredError) as ctx2:
+            check_risk_text('{"msg":"请完成滑块验证"}', page_url="https://www.xiaohongshu.com/search_result?keyword=test")
+        self.assertIn("https://www.xiaohongshu.com/search_result?keyword=test", str(ctx2.exception))
+
     def test_xhs_parsers(self):
         notes = parse_xhs_search_notes({
             "data": {

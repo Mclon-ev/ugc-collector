@@ -7,8 +7,19 @@ import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 DEFAULT_BRIDGE_PORT = 47851
+
+
+def _platform_of(kind: str) -> str:
+    if kind.startswith("taobao_"):
+        return "taobao"
+    if kind.startswith("xhs_"):
+        return "xhs"
+    if kind.startswith("dy_"):
+        return "douyin"
+    return "other"
 
 
 class BridgeTimeoutError(TimeoutError):
@@ -18,7 +29,12 @@ class BridgeTimeoutError(TimeoutError):
 class BridgeServer:
     def __init__(self, port: int = DEFAULT_BRIDGE_PORT) -> None:
         self.port = port
-        self._tasks: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._queues: dict[str, queue.Queue[dict[str, Any]]] = {
+            "taobao": queue.Queue(),
+            "xhs": queue.Queue(),
+            "douyin": queue.Queue(),
+            "other": queue.Queue(),
+        }
         self._lock = threading.Lock()
         self._pending: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
         self.last_extension_seen: float = 0.0
@@ -62,10 +78,12 @@ class BridgeServer:
                 if self.path.startswith("/next"):
                     import time
                     server.last_extension_seen = time.time()
-                    try:
-                        task = server._tasks.get_nowait()
+                    qs = parse_qs(urlparse(self.path).query)
+                    platform = (qs.get("platform") or [""])[0]
+                    task = server._pop_task(platform)
+                    if task is not None:
                         self._send_json(200, task)
-                    except queue.Empty:
+                    else:
                         self.send_response(204)
                         self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin") or "*")
                         self.end_headers()
@@ -101,13 +119,29 @@ class BridgeServer:
             self._httpd.server_close()
             self._httpd = None
 
+    def _pop_task(self, platform: str = "") -> dict[str, Any] | None:
+        if platform:
+            q = self._queues.get(platform)
+            if not q:
+                return None
+            try:
+                return q.get_nowait()
+            except queue.Empty:
+                return None
+        for q in self._queues.values():
+            try:
+                return q.get_nowait()
+            except queue.Empty:
+                continue
+        return None
+
     def request(self, kind: str, params: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
         task_id = uuid.uuid4().hex[:12]
         ev = threading.Event()
         holder: dict[str, Any] = {}
         with self._lock:
             self._pending[task_id] = (ev, holder)
-        self._tasks.put({"id": task_id, "kind": kind, "params": params})
+        self._queues[_platform_of(kind)].put({"id": task_id, "kind": kind, "params": params})
         try:
             if not ev.wait(timeout):
                 raise BridgeTimeoutError(
@@ -117,3 +151,35 @@ class BridgeServer:
         finally:
             with self._lock:
                 self._pending.pop(task_id, None)
+
+
+_BRIDGE_LOCK = threading.Lock()
+_SHARED_BRIDGES: dict[int, tuple[BridgeServer, int]] = {}
+
+
+def acquire_bridge(port: int = DEFAULT_BRIDGE_PORT) -> BridgeServer:
+    """获取指定端口的共享取数桥（引用计数），支持多平台并发共用同一端口。"""
+    with _BRIDGE_LOCK:
+        entry = _SHARED_BRIDGES.get(port)
+        if entry is None:
+            srv = BridgeServer(port=port)
+            srv.start()
+            _SHARED_BRIDGES[port] = (srv, 1)
+            return srv
+        srv, refcount = entry
+        _SHARED_BRIDGES[port] = (srv, refcount + 1)
+        return srv
+
+
+def release_bridge(port: int = DEFAULT_BRIDGE_PORT) -> None:
+    """释放共享取数桥引用，归零时停止服务。"""
+    with _BRIDGE_LOCK:
+        entry = _SHARED_BRIDGES.get(port)
+        if entry is None:
+            return
+        srv, refcount = entry
+        if refcount <= 1:
+            _SHARED_BRIDGES.pop(port, None)
+            srv.stop()
+        else:
+            _SHARED_BRIDGES[port] = (srv, refcount - 1)

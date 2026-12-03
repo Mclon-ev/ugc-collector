@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from typing import Any
 from urllib.parse import urlencode
@@ -68,9 +69,21 @@ def is_session_expired(resp_json: dict[str, Any]) -> bool:
     return isinstance(ret, list) and any(isinstance(r, str) and "SESSION_EXPIRED" in r.upper() for r in ret)
 
 
-def check_risk_text(payload_text: str) -> None:
+def _extract_verify_url(payload_text: str, fallback_url: str = "") -> str:
+    m = re.search(r'"(?:url|verify_url|h5url|rgv587url)"\s*:\s*"(https?:[^"]+)"', payload_text)
+    if m:
+        return m.group(1).replace("\\u0026", "&").replace("\\/", "/")
+    return fallback_url
+
+
+def check_risk_text(payload_text: str, page_url: str = "") -> None:
     for kw in RISK_KEYWORDS:
         if kw in payload_text:
+            verify_url = _extract_verify_url(payload_text, page_url)
+            if verify_url:
+                raise RiskTriggeredError(
+                    f"检测到风控/滑块验证（{kw}），请手动打开并在 Chrome 完成滑块验证后继续：{verify_url}"
+                )
             raise RiskTriggeredError(f"检测到风控/验证信号（{kw}），已立即中止采集。")
 
 

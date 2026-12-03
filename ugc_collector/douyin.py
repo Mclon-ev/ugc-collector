@@ -6,7 +6,7 @@ import random
 import time
 from typing import Any
 
-from .bridge import BridgeServer
+from .bridge import acquire_bridge, release_bridge
 from .mtop import check_risk_text
 
 
@@ -63,11 +63,11 @@ def parse_dy_comments(resp_json: dict[str, Any], video_desc: str = "") -> list[d
 
 class BridgeDouyinClient:
     def __init__(self, port: int = 47851) -> None:
-        self.bridge = BridgeServer(port=port)
-        self.bridge.start()
+        self._port = port
+        self.bridge = acquire_bridge(port=port)
 
     def close(self) -> None:
-        self.bridge.stop()
+        release_bridge(self._port)
 
     def doctor(self, timeout: float = 35.0) -> dict[str, Any]:
         res = self.bridge.request("dy_doctor", {}, timeout=timeout)
@@ -81,7 +81,7 @@ class BridgeDouyinClient:
             raise RuntimeError(res.get("error") or "抖音搜索失败")
         text = str(res.get("text") or "")
         if text:
-            check_risk_text(text)
+            check_risk_text(text, page_url=str(res.get("page_url") or ""))
         data = res.get("json") or json.loads(text)
         return parse_dy_search_videos(data)
 
@@ -91,6 +91,6 @@ class BridgeDouyinClient:
             raise RuntimeError(res.get("error") or "抖音评论抓取失败")
         text = str(res.get("text") or "")
         if text:
-            check_risk_text(text)
+            check_risk_text(text, page_url=str(res.get("page_url") or ""))
         data = res.get("json") or json.loads(text)
         return parse_dy_comments(data, video_desc=video_desc)
