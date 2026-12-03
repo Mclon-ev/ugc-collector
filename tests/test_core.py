@@ -163,6 +163,13 @@ class CoreTests(unittest.TestCase):
             check_risk_text('{"msg":"请完成滑块验证"}', page_url="https://www.xiaohongshu.com/search_result?keyword=test")
         self.assertIn("https://www.xiaohongshu.com/search_result?keyword=test", str(ctx2.exception))
 
+    def test_cleanup_tabs_routing(self):
+        from ugc_collector.bridge import _platform_of
+
+        self.assertEqual(_platform_of("cleanup_tabs", {"platform": "xhs"}), "xhs")
+        self.assertEqual(_platform_of("cleanup_tabs", {"platform": "douyin"}), "douyin")
+        self.assertEqual(_platform_of("cleanup_tabs", {"platform": "taobao"}), "taobao")
+
     def test_xhs_parsers(self):
         notes = parse_xhs_search_notes({
             "data": {

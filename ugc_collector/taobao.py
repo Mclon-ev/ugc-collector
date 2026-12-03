@@ -160,6 +160,11 @@ class BridgeTaobaoRateClient:
         self.bridge = acquire_bridge(port=port)
 
     def close(self) -> None:
+        if self.bridge.last_extension_seen > 0:
+            try:
+                self.bridge.request("cleanup_tabs", {"platform": "taobao"}, timeout=3.0)
+            except Exception:
+                pass
         release_bridge(self._port)
 
     def doctor(self, timeout: float = 35.0) -> dict[str, Any]:
