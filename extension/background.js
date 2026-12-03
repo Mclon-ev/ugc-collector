@@ -378,6 +378,7 @@ async function handleXhsComments(params) {
     return { ok: true, status: 200, text: JSON.stringify(captured), json: captured, page_url: activePageUrl };
   } finally {
     // 清理本次点击意外弹出的新标签页，确保浏览器只保留原有标签
+    await new Promise((r) => setTimeout(r, 300));
     try {
       const afterTabs = await chrome.tabs.query({ url: "https://*.xiaohongshu.com/*" });
       const extraIds = afterTabs.filter((t) => !beforeTabIds.has(t.id)).map((t) => t.id);
@@ -513,19 +514,66 @@ async function handleDyComments(params) {
 }
 
 const platformPolling = { taobao: false, xhs: false, douyin: false };
+const PLATFORM_URL_PATTERNS = {
+  taobao: ["https://*.taobao.com/*", "https://*.tmall.com/*"],
+  xhs: ["https://*.xiaohongshu.com/*"],
+  douyin: ["https://*.douyin.com/*"],
+};
+const sessionBaselineTabs = { taobao: null, xhs: null, douyin: null };
+
+function platformOfKind(kind) {
+  if (kind.startsWith("taobao_")) return "taobao";
+  if (kind.startsWith("xhs_")) return "xhs";
+  if (kind.startsWith("dy_")) return "douyin";
+  return "";
+}
+
+async function ensureBaselineTabs(platform) {
+  if (!platform || sessionBaselineTabs[platform] !== null) return;
+  const patterns = PLATFORM_URL_PATTERNS[platform];
+  if (!patterns) return;
+  try {
+    const tabs = await chrome.tabs.query({ url: patterns });
+    sessionBaselineTabs[platform] = new Set(tabs.map((t) => t.id));
+  } catch {}
+}
+
+async function handleCleanupTabs(params) {
+  const platform = params.platform || "";
+  const baseline = sessionBaselineTabs[platform];
+  sessionBaselineTabs[platform] = null;
+  if (!baseline) return { ok: true, closed: 0 };
+  const patterns = PLATFORM_URL_PATTERNS[platform];
+  if (!patterns) return { ok: true, closed: 0 };
+  let closed = 0;
+  try {
+    const tabs = await chrome.tabs.query({ url: patterns });
+    const extraIds = tabs.filter((t) => !baseline.has(t.id)).map((t) => t.id);
+    if (extraIds.length) {
+      await chrome.tabs.remove(extraIds);
+      closed = extraIds.length;
+    }
+  } catch {}
+  return { ok: true, closed };
+}
 
 async function runTask(task) {
   let result;
   try {
-    if (task.kind === "taobao_doctor") result = await handleTaobaoDoctor();
-    else if (task.kind === "taobao_rate") result = await handleTaobaoRate(task.params || {});
-    else if (task.kind === "xhs_doctor") result = await handleXhsDoctor();
-    else if (task.kind === "xhs_search") result = await handleXhsSearch(task.params || {});
-    else if (task.kind === "xhs_comments") result = await handleXhsComments(task.params || {});
-    else if (task.kind === "dy_doctor") result = await handleDyDoctor();
-    else if (task.kind === "dy_search") result = await handleDySearch(task.params || {});
-    else if (task.kind === "dy_comments") result = await handleDyComments(task.params || {});
-    else result = { ok: false, error: `Unknown task kind: ${task.kind}` };
+    if (task.kind === "cleanup_tabs") {
+      result = await handleCleanupTabs(task.params || {});
+    } else {
+      await ensureBaselineTabs(platformOfKind(task.kind));
+      if (task.kind === "taobao_doctor") result = await handleTaobaoDoctor();
+      else if (task.kind === "taobao_rate") result = await handleTaobaoRate(task.params || {});
+      else if (task.kind === "xhs_doctor") result = await handleXhsDoctor();
+      else if (task.kind === "xhs_search") result = await handleXhsSearch(task.params || {});
+      else if (task.kind === "xhs_comments") result = await handleXhsComments(task.params || {});
+      else if (task.kind === "dy_doctor") result = await handleDyDoctor();
+      else if (task.kind === "dy_search") result = await handleDySearch(task.params || {});
+      else if (task.kind === "dy_comments") result = await handleDyComments(task.params || {});
+      else result = { ok: false, error: `Unknown task kind: ${task.kind}` };
+    }
   } catch (err) {
     result = { ok: false, error: String(err) };
   }

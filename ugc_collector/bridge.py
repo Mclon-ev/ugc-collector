@@ -12,7 +12,11 @@ from urllib.parse import parse_qs, urlparse
 DEFAULT_BRIDGE_PORT = 47851
 
 
-def _platform_of(kind: str) -> str:
+def _platform_of(kind: str, params: dict[str, Any] | None = None) -> str:
+    if kind == "cleanup_tabs" and params:
+        plat = str(params.get("platform") or "")
+        if plat in ("taobao", "xhs", "douyin"):
+            return plat
     if kind.startswith("taobao_"):
         return "taobao"
     if kind.startswith("xhs_"):
@@ -141,7 +145,7 @@ class BridgeServer:
         holder: dict[str, Any] = {}
         with self._lock:
             self._pending[task_id] = (ev, holder)
-        self._queues[_platform_of(kind)].put({"id": task_id, "kind": kind, "params": params})
+        self._queues[_platform_of(kind, params)].put({"id": task_id, "kind": kind, "params": params})
         try:
             if not ev.wait(timeout):
                 raise BridgeTimeoutError(
