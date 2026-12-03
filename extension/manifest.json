@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ugc-collector 取数桥",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "在已登录的 Chrome 中协助 ugc-collector 只读采集商品评论与 UGC 数据，仅向本机 127.0.0.1 回传。",
   "permissions": [
     "alarms",
