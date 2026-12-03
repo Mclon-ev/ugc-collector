@@ -71,7 +71,7 @@ if agy_plugins.exists():
                 {
                     "name": "ugc-collector",
                     "displayName": "UGC Collector",
-                    "version": "0.2.0",
+                    "version": "0.2.1",
                     "description": "Taobao, Xiaohongshu, and Douyin UGC collector.",
                 },
                 ensure_ascii=False,
