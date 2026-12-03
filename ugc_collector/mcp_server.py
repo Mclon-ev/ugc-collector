@@ -14,6 +14,10 @@ from .taobao import BridgeTaobaoRateClient
 from .xhs import BridgeXhsClient
 
 
+def _is_risk_error(msg: str) -> bool:
+    return any(k in msg for k in ("风控", "验证", "滑块", "登录"))
+
+
 def build_mcp(db_path: Path = DEFAULT_DB_PATH) -> MCPServer:
     mcp = MCPServer("ugc-collector")
 
@@ -61,10 +65,16 @@ def build_mcp(db_path: Path = DEFAULT_DB_PATH) -> MCPServer:
             for n in found:
                 nid, title = n["note_id"], n["title"]
                 store.upsert_product("xhs", nid, item_name=title, shop_name=n.get("author", ""))
-                comments, p = client.fetch_note_comments(nid, xsec_token=n.get("xsec_token", ""), note_title=title, max_pages=pages)
-                saved = store.upsert_reviews("xhs", nid, comments)
-                store.record_run("xhs", nid, p, saved, "ok")
-                results.append({"note_id": nid, "title": title, "liked": n.get("liked_count"), "saved": saved})
+                try:
+                    comments, p = client.fetch_note_comments(nid, xsec_token=n.get("xsec_token", ""), note_title=title, max_pages=pages)
+                    saved = store.upsert_reviews("xhs", nid, comments)
+                    store.record_run("xhs", nid, p, saved, "ok")
+                    results.append({"note_id": nid, "title": title, "liked": n.get("liked_count"), "saved": saved})
+                except Exception as exc:
+                    if _is_risk_error(str(exc)):
+                        raise
+                    store.record_run("xhs", nid, 0, 0, "error", str(exc))
+                    results.append({"note_id": nid, "title": title, "error": str(exc), "saved": 0})
             return json.dumps({"platform": "xhs", "keyword": keyword, "notes": results}, ensure_ascii=False)
         finally:
             client.close()
@@ -81,10 +91,16 @@ def build_mcp(db_path: Path = DEFAULT_DB_PATH) -> MCPServer:
             for idx, v in enumerate(found):
                 aid, desc = v["aweme_id"], v["desc"]
                 store.upsert_product("douyin", aid, item_name=desc[:100], shop_name=v.get("author", ""))
-                comments = client.fetch_video_comments(aid, video_desc=desc)
-                saved = store.upsert_reviews("douyin", aid, comments)
-                store.record_run("douyin", aid, 1, saved, "ok")
-                results.append({"aweme_id": aid, "desc": desc[:60], "digg": v.get("digg_count"), "saved": saved})
+                try:
+                    comments = client.fetch_video_comments(aid, video_desc=desc)
+                    saved = store.upsert_reviews("douyin", aid, comments)
+                    store.record_run("douyin", aid, 1, saved, "ok")
+                    results.append({"aweme_id": aid, "desc": desc[:60], "digg": v.get("digg_count"), "saved": saved})
+                except Exception as exc:
+                    if _is_risk_error(str(exc)):
+                        raise
+                    store.record_run("douyin", aid, 0, 0, "error", str(exc))
+                    results.append({"aweme_id": aid, "desc": desc[:60], "error": str(exc), "saved": 0})
                 if idx + 1 < len(found):
                     time.sleep(random.uniform(2.0, 4.0))
             return json.dumps({"platform": "douyin", "keyword": keyword, "videos": results}, ensure_ascii=False)

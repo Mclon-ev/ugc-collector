@@ -137,10 +137,16 @@ def main(argv: list[str] | None = None) -> int:
             for n in notes:
                 nid, title = n["note_id"], n["title"]
                 store.upsert_product("xhs", nid, item_name=title, shop_name=n.get("author", ""))
-                comments, pages = client.fetch_note_comments(nid, xsec_token=n.get("xsec_token", ""), note_title=title, max_pages=args.pages)
-                saved = store.upsert_reviews("xhs", nid, comments)
-                store.record_run("xhs", nid, pages, saved, "ok")
-                results.append({"note_id": nid, "title": title, "liked": n.get("liked_count"), "pages": pages, "saved": saved})
+                try:
+                    comments, pages = client.fetch_note_comments(nid, xsec_token=n.get("xsec_token", ""), note_title=title, max_pages=args.pages)
+                    saved = store.upsert_reviews("xhs", nid, comments)
+                    store.record_run("xhs", nid, pages, saved, "ok")
+                    results.append({"note_id": nid, "title": title, "liked": n.get("liked_count"), "pages": pages, "saved": saved})
+                except Exception as exc:
+                    if any(k in str(exc) for k in ("风控", "验证", "滑块", "登录")):
+                        raise
+                    store.record_run("xhs", nid, 0, 0, "error", str(exc))
+                    results.append({"note_id": nid, "title": title, "error": str(exc), "saved": 0})
             print(json.dumps({"keyword": args.keyword, "notes": results}, ensure_ascii=False, indent=2))
             return 0
 
@@ -152,10 +158,16 @@ def main(argv: list[str] | None = None) -> int:
             for idx, v in enumerate(videos):
                 aid, desc = v["aweme_id"], v["desc"]
                 store.upsert_product("douyin", aid, item_name=desc[:100], shop_name=v.get("author", ""))
-                comments = client.fetch_video_comments(aid, video_desc=desc)
-                saved = store.upsert_reviews("douyin", aid, comments)
-                store.record_run("douyin", aid, 1, saved, "ok")
-                results.append({"aweme_id": aid, "desc": desc[:60], "digg": v.get("digg_count"), "saved": saved})
+                try:
+                    comments = client.fetch_video_comments(aid, video_desc=desc)
+                    saved = store.upsert_reviews("douyin", aid, comments)
+                    store.record_run("douyin", aid, 1, saved, "ok")
+                    results.append({"aweme_id": aid, "desc": desc[:60], "digg": v.get("digg_count"), "saved": saved})
+                except Exception as exc:
+                    if any(k in str(exc) for k in ("风控", "验证", "滑块", "登录")):
+                        raise
+                    store.record_run("douyin", aid, 0, 0, "error", str(exc))
+                    results.append({"aweme_id": aid, "desc": desc[:60], "error": str(exc), "saved": 0})
                 if idx + 1 < len(videos):
                     time.sleep(random.uniform(2.0, 4.0))
             print(json.dumps({"keyword": args.keyword, "videos": results}, ensure_ascii=False, indent=2))
