@@ -111,8 +111,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "fetch":
             max_pages = args.pages if args.pages is not None else (3 if args.keyword else 5)
+            import time
             if args.keyword:
-                import random, time
                 if args.via == "direct":
                     print("关键词搜索需通过 Chrome 扩展取数桥执行，请勿使用 --via direct。", file=sys.stderr)
                     return 2
@@ -133,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
                         store.record_run("taobao", iid, 0, 0, "error", str(exc))
                         results.append({"item_id": iid, "title": title, "shop_name": shop, "error": str(exc), "saved": 0})
                     if idx + 1 < len(found):
-                        time.sleep(random.uniform(1.5, 3.0))
+                        time.sleep(5)
                 print(json.dumps({"keyword": args.keyword, "sort": args.sort, "items": results}, ensure_ascii=False, indent=2))
                 return 0
 
@@ -142,7 +142,9 @@ def main(argv: list[str] | None = None) -> int:
                 print("请提供 --item-id、--input 清单文件或 --keyword 关键词。", file=sys.stderr)
                 return 2
             client = _make_client(args.via)
-            for t in targets:
+            for idx, t in enumerate(targets):
+                if idx:
+                    time.sleep(5)
                 iid, name = t["item_id"], t.get("name", "")
                 store.upsert_product("taobao", iid, item_name=name)
                 reviews, pages = client.fetch_item_reviews(iid, max_pages=max_pages)

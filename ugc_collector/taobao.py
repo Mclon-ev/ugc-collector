@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import random
 import time
@@ -15,6 +16,7 @@ from openpyxl import load_workbook
 from .bridge import acquire_bridge, release_bridge
 from .mtop import (
     LoginRequiredError,
+    RiskTriggeredError,
     build_mtop_url,
     check_risk_text,
     extract_h5_cookies,
@@ -97,7 +99,12 @@ def parse_input_items(path: Path) -> list[dict[str, str]]:
 
 def parse_rate_list(resp_json: dict[str, Any]) -> list[dict[str, Any]]:
     data = resp_json.get("data") or {}
-    rate_list = data.get("rateList") or []
+    rate_list = []
+    for container in (data, data.get("rateDetail"), resp_json.get("rateDetail"), resp_json):
+        if isinstance(container, dict):
+            rate_list = container.get("rateList") or container.get("comments") or container.get("feedRateList") or []
+            if rate_list:
+                break
     out: list[dict[str, Any]] = []
     for r in rate_list:
         if not isinstance(r, dict):
@@ -107,10 +114,10 @@ def parse_rate_list(resp_json: dict[str, Any]) -> list[dict[str, Any]]:
         img_urls = [p if isinstance(p, str) else str(p.get("url") or "") for p in pics if p]
         out.append({
             "review_id": str(r.get("id") or r.get("rateId") or ""),
-            "user_nick": r.get("userNick") or "",
+            "user_nick": r.get("userNick") or r.get("displayUserNick") or "",
             "rate_date": r.get("feedbackDate") or r.get("rateDate") or "",
             "sku_info": r.get("skuValueName") or r.get("auctionSku") or "",
-            "content": r.get("feedback") or r.get("rateContent") or "",
+            "content": r.get("feedback") or r.get("rateContent") or r.get("content") or "",
             "append_content": append_obj.get("content") or "",
             "append_days": append_obj.get("intervalDay"),
             "image_urls": [u for u in img_urls if u],
@@ -118,6 +125,38 @@ def parse_rate_list(resp_json: dict[str, Any]) -> list[dict[str, Any]]:
             "raw": r,
         })
     return [x for x in out if x["review_id"]]
+
+
+def parse_dom_reviews(dom_reviews: list[dict[str, Any]], item_id: str) -> list[dict[str, Any]]:
+    reviews = []
+    for row in dom_reviews:
+        content = (row.get("content") or "").strip()
+        if not content:
+            continue
+        key = json.dumps([str(item_id), " ".join(content.split())], ensure_ascii=False)
+        reviews.append({
+            "review_id": str(row.get("review_id") or "dom-" + hashlib.sha256(key.encode()).hexdigest()),
+            "user_nick": row.get("author") or "",
+            "rate_date": row.get("date") or "",
+            "sku_info": row.get("sku") or "",
+            "content": content,
+            "append_content": row.get("append_content") or "",
+            "append_days": None,
+            "image_urls": row.get("image_urls") or [],
+            "reply_content": "",
+            "raw": row,
+        })
+    return reviews
+
+
+def _check_page_gate(value: Any, page_url: str) -> None:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    if ((isinstance(value, dict) and is_session_expired(value)) or "SESSION_EXPIRED" in text.upper()
+            or "请先登录" in text or any(host in text for host in ("login.taobao.com", "login.tmall.com"))):
+        raise LoginRequiredError(f"请在 Chrome 中重新登录淘宝：{page_url}")
+    check_risk_text(text, page_url=page_url)
+    if "访问受限" in text or "punish" in text:
+        raise RiskTriggeredError(f"淘宝页面触发风控验证：{page_url}")
 
 
 class TaobaoRateClient:
@@ -227,15 +266,29 @@ class BridgeTaobaoRateClient:
         return data
 
     def fetch_item_reviews(self, item_id: str, max_pages: int = 5, delay_range: tuple[float, float] = (2.0, 4.0)) -> tuple[list[dict[str, Any]], int]:
-        all_reviews: list[dict[str, Any]] = []
-        pages_fetched = 0
-        for page in range(1, max_pages + 1):
-            resp_json = self.fetch_page(item_id, page_no=page)
-            parsed = parse_rate_list(resp_json)
-            pages_fetched += 1
-            if not parsed:
-                break
-            all_reviews.extend(parsed)
-            if page < max_pages:
-                time.sleep(random.uniform(*delay_range))
-        return all_reviews, pages_fetched
+        res = self.bridge.request(
+            "taobao_page_reviews",
+            {"item_id": str(item_id), "max_pages": max_pages, "delay_ms": int(delay_range[0] * 1000)},
+            timeout=max(60.0, max_pages * 22.0),
+        )
+        page_url = str(res.get("page_url") or f"https://detail.tmall.com/item.htm?id={item_id}")
+        for value in (page_url, res.get("error", ""), res.get("text", "")):
+            _check_page_gate(value, page_url)
+        rows = []
+        for raw in res.get("raw_pages") or []:
+            _check_page_gate(raw, page_url)
+            page = json.loads(raw) if isinstance(raw, str) else raw
+            rows.extend(parse_rate_list(page))
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error") or "淘宝商品详情页采集失败")
+        rows.extend(parse_dom_reviews(res.get("dom_reviews") or [], item_id))
+        seen_ids, seen_content = set(), set()
+        reviews = []
+        for row in rows:
+            rid = row["review_id"]
+            content = " ".join(row["content"].split())
+            if rid not in seen_ids and (not content or content not in seen_content):
+                reviews.append(row)
+            seen_ids.add(rid)
+            seen_content.add(content)
+        return reviews, res["pages_fetched"]
