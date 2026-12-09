@@ -54,6 +54,125 @@ async function getTaobaoCookieMap() {
   return map;
 }
 
+async function getTaobaoTabId() {
+  const tabs = await chrome.tabs.query({ url: ["https://*.taobao.com/*", "https://*.tmall.com/*"] });
+  if (!tabs.length) {
+    throw new Error("未找到已打开的淘宝/天猫网页标签页，请先在 Chrome 打开 https://www.taobao.com 并登录。");
+  }
+  const searchTab = tabs.find((t) => t.url && t.url.includes("s.taobao.com/search"));
+  const active = tabs.find((t) => t.active);
+  return (searchTab || active || tabs[0]).id;
+}
+
+async function handleTaobaoSearch(params) {
+  const { keyword, sort = "default" } = params;
+  const tabId = await getTaobaoTabId();
+  const qs = new URLSearchParams({ q: String(keyword || "") });
+  if (sort && sort !== "default") {
+    qs.set("sort", String(sort));
+  }
+  const targetUrl = `https://s.taobao.com/search?${qs.toString()}`;
+
+  const tab = await chrome.tabs.get(tabId);
+  const currentUrl = tab && tab.url ? tab.url : "";
+  const encodedKw = encodeURIComponent(String(keyword || ""));
+  const sameSort = !sort || sort === "default" ? !currentUrl.includes("sort=") : currentUrl.includes(`sort=${encodeURIComponent(sort)}`);
+  const alreadyOnSearch = currentUrl.includes("s.taobao.com/search") && currentUrl.includes(encodedKw) && sameSort;
+  if (!alreadyOnSearch) {
+    await chrome.tabs.update(tabId, { url: targetUrl });
+    await new Promise((r) => setTimeout(r, 2500));
+  }
+
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) {
+    try {
+      const res = await chrome.scripting.executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func: () => {
+          const href = location.href || "";
+          const bodyText = (document.body?.innerText || "").slice(0, 1200);
+          if (
+            href.includes("login.taobao.com") ||
+            href.includes("login.tmall.com") ||
+            href.includes("punish") ||
+            Boolean(document.querySelector("#baxia-dialog-content, .baxia-dialog, #nc_1_n1z, .nc-container")) ||
+            /滑块|验证码|亲，请先登录|访问受限/.test(bodyText)
+          ) {
+            return { risk: true, page_url: href };
+          }
+
+          const items = [];
+          const seen = new Set();
+          for (const a of document.querySelectorAll('a[href*="item.taobao.com/item.htm"], a[href*="detail.tmall.com/item.htm"]')) {
+            const rawHref = a.getAttribute("href") || "";
+            let parsedUrl;
+            try {
+              parsedUrl = new URL(rawHref, location.origin);
+            } catch {
+              continue;
+            }
+            const itemId = parsedUrl.searchParams.get("id") || "";
+            if (!/^\d+$/.test(itemId) || seen.has(itemId)) continue;
+            seen.add(itemId);
+
+            const card = a.closest('[class*="Card--"], [class*="doubleCard"], [data-index], .item, .ctx-box') || a.parentElement;
+            const titleEl = card?.querySelector('[class*="title"], [class*="Title"], .title');
+            const imgEl = card?.querySelector("img[alt]");
+            const title = (titleEl?.textContent || imgEl?.getAttribute("alt") || a.textContent || "").trim().replace(/\s+/g, " ");
+            const priceInt = card?.querySelector('[class*="priceInt"]')?.textContent?.trim() || "";
+            const priceFloat = card?.querySelector('[class*="priceFloat"]')?.textContent?.trim() || "";
+            const priceFallback = card?.querySelector('[class*="price"], .price')?.textContent?.trim() || "";
+            const price = priceInt ? `${priceInt}${priceFloat}` : priceFallback.replace(/\s+/g, "");
+            const shopName = (card?.querySelector('[class*="shopName"], [class*="shop"] a, [class*="nick"], .shop')?.textContent || "").trim().replace(/\s+/g, " ");
+            const sales = (card?.querySelector('[class*="realSales"], [class*="deal"], .deal-cnt')?.textContent || "").trim().replace(/\s+/g, " ");
+
+            items.push({
+              item_id: itemId,
+              title: title.slice(0, 120),
+              shop_name: shopName.slice(0, 60),
+              price: price.slice(0, 30),
+              sales: sales.slice(0, 30),
+              item_url: parsedUrl.href,
+            });
+          }
+
+          if (!items.length && window.g_page_config?.mods?.itemlist?.data?.auctions) {
+            for (const auc of window.g_page_config.mods.itemlist.data.auctions) {
+              const itemId = String(auc.nid || "").trim();
+              if (!/^\d+$/.test(itemId) || seen.has(itemId)) continue;
+              seen.add(itemId);
+              items.push({
+                item_id: itemId,
+                title: String(auc.raw_title || auc.title || "").replace(/<[^>]+>/g, "").trim(),
+                shop_name: String(auc.nick || "").trim(),
+                price: String(auc.view_price || "").trim(),
+                sales: String(auc.view_sales || "").trim(),
+                item_url: `https://item.taobao.com/item.htm?id=${itemId}`,
+              });
+            }
+          }
+          return { risk: false, items, page_url: href };
+        },
+      });
+      const out = res && res[0] ? res[0].result : null;
+      if (out && out.risk) {
+        return {
+          ok: false,
+          error: `淘宝搜索触发登录或滑块验证，请在 Chrome 手动完成验证后重试（验证页面地址：${out.page_url}）。`,
+          page_url: out.page_url,
+        };
+      }
+      if (out && Array.isArray(out.items) && out.items.length > 0) {
+        return { ok: true, status: 200, text: "", json: { data: { items: out.items } }, page_url: out.page_url || targetUrl };
+      }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 600));
+  }
+
+  return { ok: false, error: `淘宝搜索页未渲染出关键词 "${keyword}" 的商品列表，请确认已登录且无验证码（页面地址：${targetUrl}）。` };
+}
+
 async function handleTaobaoDoctor() {
   const cookies = await getTaobaoCookieMap();
   const hasTk = Boolean(cookies._m_h5_tk && cookies._m_h5_tk.includes("_"));
@@ -565,6 +684,7 @@ async function runTask(task) {
     } else {
       await ensureBaselineTabs(platformOfKind(task.kind));
       if (task.kind === "taobao_doctor") result = await handleTaobaoDoctor();
+      else if (task.kind === "taobao_search") result = await handleTaobaoSearch(task.params || {});
       else if (task.kind === "taobao_rate") result = await handleTaobaoRate(task.params || {});
       else if (task.kind === "xhs_doctor") result = await handleXhsDoctor();
       else if (task.kind === "xhs_search") result = await handleXhsSearch(task.params || {});

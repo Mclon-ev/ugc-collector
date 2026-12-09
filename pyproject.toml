@@ -1,6 +1,6 @@
 [project]
 name = "ugc-collector"
-version = "0.2.2"
+version = "0.3.0"
 description = "Lightweight standalone UGC & e-commerce review collector with SQLite deduplication and Excel export."
 requires-python = ">=3.10"
 dependencies = [

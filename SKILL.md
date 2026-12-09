@@ -19,7 +19,7 @@ description: >
 
 优先使用 MCP 工具（`ugc_doctor` / `ugc_fetch_taobao` / `ugc_fetch_xhs` / `ugc_fetch_douyin` / `ugc_summary` / `ugc_export_excel`）；若以 CLI 方式运行，执行 `./scripts/ugc.sh <命令>`。
 
-1. **确认目标与范围**：明确本次采集的关键词（小红书 / 抖音）或商品 ID / 清单（淘宝 / 天猫）。
+1. **确认目标与范围**：明确本次采集的关键词（淘宝 / 小红书 / 抖音）或商品 ID / 清单（淘宝 / 天猫）。淘宝关键词搜索支持按 `default`（综合）、`sale-desc`（销量降序）、`price-asc`（价格升序）、`price-desc`（价格降序）排序，默认采集前 10 个商品各 3 页评论。
 2. **检查取数桥连通**：调用对应平台的 `doctor`（或直接启动抓取；若提示未打开对应网页，提醒用户在 Chrome 打开并登录对应站点）。
 3. **执行采集并落盘**：数据自动按 `platform + item_id + review_id` 去重存入 `~/.ugc-collector/ugc.db`。
 4. **清洗与按数据源裁剪输出**：
