@@ -312,8 +312,12 @@ class CoreTests(unittest.TestCase):
             db_path = Path(tmp) / "kw.db"
             mcp = build_mcp(db_path=db_path)
             tool_fn = mcp._tool_manager._tools["ugc_fetch_taobao"].fn
-            with patch("ugc_collector.mcp_server.BridgeTaobaoRateClient", return_value=FakeClient()):
+            with patch("ugc_collector.mcp_server.BridgeTaobaoRateClient", return_value=FakeClient()), patch("ugc_collector.mcp_server.time.sleep") as sleep:
                 res = json.loads(tool_fn(keyword="转运珠", sort="sale-desc"))
+                sleep.assert_called_once_with(5)
+                sleep.reset_mock()
+                tool_fn(item_ids=["1002", "", "1002", ""])
+                sleep.assert_called_once_with(5)
             self.assertEqual(res["platform"], "taobao")
             self.assertEqual(res["keyword"], "转运珠")
             self.assertEqual(res["sort"], "sale-desc")

@@ -64,13 +64,15 @@ def build_mcp(db_path: Path = DEFAULT_DB_PATH) -> MCPServer:
                         store.record_run("taobao", iid, 0, 0, "error", str(exc))
                         results.append({"item_id": iid, "title": title, "shop_name": shop, "error": str(exc), "saved": 0})
                     if idx + 1 < len(found):
-                        time.sleep(random.uniform(1.5, 3.0))
+                        time.sleep(5)
                 return json.dumps({"platform": "taobao", "keyword": keyword.strip(), "sort": sort, "results": results}, ensure_ascii=False)
 
             for iid in item_ids or []:
                 sid = str(iid).strip()
                 if not sid:
                     continue
+                if results:
+                    time.sleep(5)
                 store.upsert_product("taobao", sid)
                 reviews, p = client.fetch_item_reviews(sid, max_pages=pages)
                 saved = store.upsert_reviews("taobao", sid, reviews)

@@ -64,6 +64,12 @@ async function getTaobaoTabId() {
   return (searchTab || active || tabs[0]).id;
 }
 
+async function focusTab(tabId) {
+  const tab = await chrome.tabs.update(tabId, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  return tab;
+}
+
 async function handleTaobaoSearch(params) {
   const { keyword, sort = "default" } = params;
   const tabId = await getTaobaoTabId();
@@ -73,13 +79,13 @@ async function handleTaobaoSearch(params) {
   }
   const targetUrl = `https://s.taobao.com/search?${qs.toString()}`;
 
-  const tab = await chrome.tabs.get(tabId);
+  const tab = await focusTab(tabId);
   const currentUrl = tab && tab.url ? tab.url : "";
   const encodedKw = encodeURIComponent(String(keyword || ""));
   const sameSort = !sort || sort === "default" ? !currentUrl.includes("sort=") : currentUrl.includes(`sort=${encodeURIComponent(sort)}`);
   const alreadyOnSearch = currentUrl.includes("s.taobao.com/search") && currentUrl.includes(encodedKw) && sameSort;
   if (!alreadyOnSearch) {
-    await chrome.tabs.update(tabId, { url: targetUrl });
+    await chrome.tabs.update(tabId, { url: targetUrl, active: true });
     await new Promise((r) => setTimeout(r, 2500));
   }
 
@@ -230,10 +236,10 @@ async function handleTaobaoRate(params) {
 }
 
 async function taobaoReviewPage(item_id, max_pages, delay_ms, inspectOnly) {
-  let networkGate = "";
+  const buffer = window.__UGC_TB_HOOK__?.current();
   const checkPage = () => {
     const text = document.body?.innerText || "";
-    let error = networkGate;
+    let error = buffer?.networkGate;
     if (/^login\.(taobao|tmall)\.com$/.test(location.hostname) || text.includes("请先登录")) {
       error = "SESSION_EXPIRED 请先登录";
     } else if (/punish|RGV587/i.test(location.href) ||
@@ -250,71 +256,22 @@ async function taobaoReviewPage(item_id, max_pages, delay_ms, inspectOnly) {
   if (!sameItem) return { ok: false, error: "商品页面已切换", page_url: location.href };
 
   const raw_pages = [], dom = new Map(), reviewKeys = new Set();
-  const rateUrl = /mtop\.taobao\.rate\.|rate\.tmall\.com\/list_detail_rate|\/feedRateList/i;
-  const capture = (value, url) => {
-    let data = value;
-    if (typeof value === "string") {
-      try { data = JSON.parse(value); } catch { data = null; }
-    }
-    if (rateUrl.test(url) || data?.ret) {
-      const text = typeof value === "string" ? value : JSON.stringify(value);
-      if (/RGV587|FAIL_SYS_USER_VALIDATE|SESSION_EXPIRED|请先登录|滑块|验证码|访问受限/i.test(text)) networkGate = text;
-    }
-    for (const obj of [data?.data, data?.data?.rateDetail, data?.rateDetail, data]) {
-      const rows = obj?.rateList || obj?.comments || obj?.feedRateList;
-      if (!Array.isArray(rows)) continue;
-      raw_pages.push(data);
-      for (const r of rows) {
-        const key = r?.id || r?.rateId || r?.feedback || r?.rateContent || r?.content;
-        if (key) reviewKeys.add(String(key));
+  let consumed = 0;
+  const consume = () => {
+    while (buffer && consumed < buffer.pages.length) {
+      const data = buffer.pages[consumed++];
+      for (const obj of [data?.data, data?.data?.rateDetail, data?.rateDetail, data]) {
+        const rows = obj?.rateList || obj?.comments || obj?.feedRateList;
+        if (!Array.isArray(rows)) continue;
+        raw_pages.push(data);
+        for (const r of rows) {
+          const key = r?.id || r?.rateId || r?.feedback || r?.rateContent || r?.content;
+          if (key) reviewKeys.add(String(key));
+        }
+        break;
       }
-      break;
     }
   };
-  const originalFetch = window.fetch;
-  const proto = XMLHttpRequest.prototype;
-  const originalOpen = proto.open, originalSend = proto.send;
-  const urls = new WeakMap();
-  window.fetch = async function (...args) {
-    const res = await originalFetch.apply(this, args);
-    if (rateUrl.test(res.url) || /json/i.test(res.headers.get("content-type") || "")) {
-      res.clone().text().then(text => capture(text, res.url)).catch(() => {});
-    }
-    return res;
-  };
-  proto.open = function (method, url, ...rest) {
-    urls.set(this, String(url));
-    return originalOpen.call(this, method, url, ...rest);
-  };
-  proto.send = function (...args) {
-    this.addEventListener("load", function () {
-      const url = urls.get(this) || "";
-      if (this.responseType === "json") capture(this.response, url);
-      else if ((!this.responseType || this.responseType === "text") &&
-          (rateUrl.test(url) || /json/i.test(this.getResponseHeader("Content-Type") || ""))) capture(this.responseText, url);
-    }, { once: true });
-    return originalSend.apply(this, args);
-  };
-
-  // Dynamic JSONP scripts invoke a named page callback after the insertion microtask.
-  const callbacks = new Map();
-  const observer = new MutationObserver(records => {
-    for (const record of records) for (const script of record.addedNodes) {
-      if (script.tagName !== "SCRIPT" || !script.src) continue;
-      const name = new URL(script.src).searchParams.get("callback");
-      if (!name || !/^\w+$/.test(name) || typeof window[name] !== "function") continue;
-      const original = window[name];
-      if (original === callbacks.get(name)?.wrapped) continue;
-      const wrapped = function (data, ...args) {
-        capture(data, script.src);
-        return original.call(this, data, ...args);
-      };
-      callbacks.set(name, { wrapped, original });
-      window[name] = wrapped;
-    }
-  });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
-
   const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden";
   const control = (root, pattern) => {
     const matches = el => visible(el) && pattern.test((el.innerText || "").trim());
@@ -341,79 +298,74 @@ async function taobaoReviewPage(item_id, max_pages, delay_ms, inspectOnly) {
   const reviewTab = /^(宝贝评价|用户评价|累计评价|商品评价|评价)(?:\s*[（(]?[\d万.+]+[）)]?)?$/;
   const allReviews = /^(查看全部评价|查看全部评论|全部评价)(?:\s*[（(]?[\d万.+]+[）)]?)?$/;
   let pages_fetched = 0;
-  try {
-    let tabClicked = false, drawerClicked = false;
-    const openDeadline = Date.now() + 4500;
-    while (max_pages > 0 && Date.now() < openDeadline) {
-      const blocked = checkPage();
-      if (blocked) return blocked;
-      const all = control(document, allReviews);
-      const tab = !tabClicked && control(document, reviewTab);
-      if (all || tab) {
-        const el = all || tab;
-        el.scrollIntoView({ block: "center" });
-        el.click();
-        if (all) { drawerClicked = true; break; }
-        tabClicked = true;
-      } else if (!tabClicked) {
-        window.scrollBy(0, innerHeight);
-      }
-      await sleep(300);
+  let tabClicked = false, drawerClicked = false;
+  const openDeadline = Date.now() + 4500;
+  while (max_pages > 0 && Date.now() < openDeadline) {
+    const blocked = checkPage();
+    if (blocked) return blocked;
+    const all = control(document, allReviews);
+    const tab = !tabClicked && control(document, reviewTab);
+    if (all || tab) {
+      const el = all || tab;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.click();
+      if (all) { drawerClicked = true; break; }
+      tabClicked = true;
+    } else if (!tabClicked) {
+      window.scrollBy({ top: innerHeight, behavior: "smooth" });
     }
-    let before = 0;
-    for (let page = 0; page < max_pages; page++) {
-      const deadline = Date.now() + 4500;
-      let lastChange = Date.now(), count = before;
-      while (Date.now() < deadline) {
-        const blocked = checkPage();
-        if (blocked) return blocked;
-        if (!page && !drawerClicked) {
-          const all = control(document, allReviews);
-          if (all) { all.click(); drawerClicked = true; }
-        }
-        scrape();
-        const size = reviewKeys.size + dom.size;
-        if (size !== count) { count = size; lastChange = Date.now(); }
-        if (count && (!page || count > before) && Date.now() - lastChange >= 500) break;
-        await sleep(200);
-      }
-      if (page && reviewKeys.size + dom.size <= before) break;
-      if (!reviewKeys.size && !dom.size && !raw_pages.length) break;
-      pages_fetched++;
-      if (page + 1 >= max_pages) break;
-      await sleep(delay_ms * (0.8 + Math.random() * 0.4));
-      const blocked = checkPage();
-      if (blocked) return blocked;
-      before = reviewKeys.size + dom.size;
-      const card = [...document.querySelectorAll(cards)].find(visible);
-      const root = card?.closest('[role="dialog"],[class*="drawer" i],[class*="rate-list" i],[class*="reviewList" i]') ||
-        document.querySelector('[role="dialog"],[class*="CommentList" i],[class*="reviewList" i],[class*="rate-list" i]') || card?.parentElement?.parentElement || document;
-      const next = control(root, /^下一页$/) || root.querySelector('[aria-label="下一页"],[title="下一页"],.next-next');
-      if (next) {
-        if (next.closest(':disabled,[aria-disabled="true"],[class*="disabled" i]')) break;
-        next.click();
-      } else {
-        let scroller = card?.parentElement || (root === document ? document.scrollingElement : root);
-        while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) {
-          scroller = scroller.parentElement;
-        }
-        (scroller || document.scrollingElement).scrollBy(0, (scroller || document.documentElement).clientHeight);
-      }
-    }
-    return checkPage() || { ok: true, item_id, page_url: location.href, title: document.title,
-      method: raw_pages.length ? (dom.size ? "hook+dom" : "hook") : "dom",
-      pages_fetched, raw_pages, dom_reviews: [...dom.values()] };
-  } finally {
-    observer.disconnect();
-    for (const [name, { original, wrapped }] of callbacks) if (window[name] === wrapped) window[name] = original;
-    window.fetch = originalFetch;
-    proto.open = originalOpen;
-    proto.send = originalSend;
+    await sleep(300);
   }
+  let before = 0;
+  for (let page = 0; page < max_pages; page++) {
+    const deadline = Date.now() + 4500;
+    let lastChange = Date.now(), count = before;
+    while (Date.now() < deadline) {
+      const blocked = checkPage();
+      if (blocked) return blocked;
+      if (!page && !drawerClicked) {
+        const all = control(document, allReviews);
+        if (all) { all.click(); drawerClicked = true; }
+      }
+      consume();
+      scrape();
+      const size = reviewKeys.size + dom.size;
+      if (size !== count) { count = size; lastChange = Date.now(); }
+      if (count && (!page || count > before) && Date.now() - lastChange >= 500) break;
+      await sleep(200);
+    }
+    consume();
+    if (page && reviewKeys.size + dom.size <= before) break;
+    if (!reviewKeys.size && !dom.size && !raw_pages.length) break;
+    pages_fetched++;
+    if (page + 1 >= max_pages) break;
+    await sleep(delay_ms * (0.8 + Math.random() * 0.4));
+    const blocked = checkPage();
+    if (blocked) return blocked;
+    before = reviewKeys.size + dom.size;
+    const card = [...document.querySelectorAll(cards)].find(visible);
+    const root = card?.closest('[role="dialog"],[class*="drawer" i],[class*="rate-list" i],[class*="reviewList" i]') ||
+      document.querySelector('[role="dialog"],[class*="CommentList" i],[class*="reviewList" i],[class*="rate-list" i]') || card?.parentElement?.parentElement || document;
+    const next = control(root, /^下一页$/) || root.querySelector('[aria-label="下一页"],[title="下一页"],.next-next');
+    if (next) {
+      if (next.closest(':disabled,[aria-disabled="true"],[class*="disabled" i]')) break;
+      next.click();
+    } else {
+      let scroller = card?.parentElement || (root === document ? document.scrollingElement : root);
+      while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) {
+        scroller = scroller.parentElement;
+      }
+      (scroller || document.scrollingElement).scrollBy({ top: (scroller || document.documentElement).clientHeight, behavior: "smooth" });
+    }
+  }
+  return checkPage() || { ok: true, item_id, page_url: location.href, title: document.title,
+    method: raw_pages.length ? (dom.size ? "hook+dom" : "hook") : "dom",
+    pages_fetched, raw_pages, dom_reviews: [...dom.values()] };
 }
 
 async function handleTaobaoPageReviews({ item_id, max_pages = 5, delay_ms = 2000 }) {
   const tabId = await getTaobaoTabId();
+  await focusTab(tabId);
   const run = async inspectOnly => {
     const [out] = await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN",
       func: taobaoReviewPage, args: [String(item_id), max_pages, delay_ms, inspectOnly] });
@@ -421,7 +373,7 @@ async function handleTaobaoPageReviews({ item_id, max_pages = 5, delay_ms = 2000
   };
   let state = await run(true);
   if (state?.error) return state;
-  if (!state?.sameItem) await chrome.tabs.update(tabId, { url: 'https://detail.tmall.com/item.htm?id=' + encodeURIComponent(item_id) });
+  if (!state?.sameItem) await chrome.tabs.update(tabId, { url: 'https://detail.tmall.com/item.htm?id=' + encodeURIComponent(item_id), active: true });
   const deadline = Date.now() + 12000;
   while (!state?.ready && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 250));
