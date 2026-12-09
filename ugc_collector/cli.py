@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .douyin import BridgeDouyinClient
 from .storage import DEFAULT_DB_PATH, ReviewStore
-from .taobao import BridgeTaobaoRateClient, TaobaoRateClient, parse_input_items
+from .taobao import TAOBAO_SORT_OPTIONS, BridgeTaobaoRateClient, TaobaoRateClient, parse_input_items
 from .xhs import BridgeXhsClient
 
 
@@ -31,11 +31,14 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("doctor", help="检查本机 Chrome 淘宝登录状态")
 
-    p_fetch = sub.add_parser("fetch", help="抓取指定商品或清单的商品评论")
+    p_fetch = sub.add_parser("fetch", help="抓取指定商品、清单或关键词搜索的商品评论")
     p_fetch.add_argument("--item-id", help="单个商品 ID")
     p_fetch.add_argument("--name", default="", help="单个商品名称（可选）")
     p_fetch.add_argument("--input", type=Path, help="批量清单文件（CSV 或 Excel，含 item_id 列）")
-    p_fetch.add_argument("--pages", type=int, default=5, help="每个商品最多抓取页数（默认 5）")
+    p_fetch.add_argument("--keyword", help="按关键词搜索淘宝商品并抓取评论")
+    p_fetch.add_argument("--items", type=int, default=10, help="关键词搜索最多抓取几个商品的评论（默认 10）")
+    p_fetch.add_argument("--sort", choices=TAOBAO_SORT_OPTIONS, default="default", help="关键词搜索排序方式（默认 default）")
+    p_fetch.add_argument("--pages", type=int, default=None, help="每个商品最多抓取页数（指定商品默认 5，关键词搜索默认 3）")
 
     p_exp = sub.add_parser("export", help="导出已采集评论为 Excel")
     p_exp.add_argument("--item-id", help="只导出指定商品/内容 ID（不填则全部导出）")
@@ -107,15 +110,42 @@ def main(argv: list[str] | None = None) -> int:
     client = None
     try:
         if args.cmd == "fetch":
+            max_pages = args.pages if args.pages is not None else (3 if args.keyword else 5)
+            if args.keyword:
+                import random, time
+                if args.via == "direct":
+                    print("关键词搜索需通过 Chrome 扩展取数桥执行，请勿使用 --via direct。", file=sys.stderr)
+                    return 2
+                client = BridgeTaobaoRateClient()
+                found = client.search_items(args.keyword, sort=args.sort)[:args.items]
+                results = []
+                for idx, item in enumerate(found):
+                    iid, title, shop = item["item_id"], item.get("title", ""), item.get("shop_name", "")
+                    store.upsert_product("taobao", iid, item_name=title, shop_name=shop)
+                    try:
+                        reviews, pages = client.fetch_item_reviews(iid, max_pages=max_pages)
+                        saved = store.upsert_reviews("taobao", iid, reviews)
+                        store.record_run("taobao", iid, pages, saved, "ok")
+                        results.append({"item_id": iid, "title": title, "shop_name": shop, "pages": pages, "saved": saved})
+                    except Exception as exc:
+                        if any(k in str(exc) for k in ("风控", "验证", "滑块", "登录")):
+                            raise
+                        store.record_run("taobao", iid, 0, 0, "error", str(exc))
+                        results.append({"item_id": iid, "title": title, "shop_name": shop, "error": str(exc), "saved": 0})
+                    if idx + 1 < len(found):
+                        time.sleep(random.uniform(1.5, 3.0))
+                print(json.dumps({"keyword": args.keyword, "sort": args.sort, "items": results}, ensure_ascii=False, indent=2))
+                return 0
+
             targets = parse_input_items(args.input) if args.input else ([{"item_id": args.item_id, "name": args.name}] if args.item_id else [])
             if not targets:
-                print("请提供 --item-id 或 --input 清单文件。", file=sys.stderr)
+                print("请提供 --item-id、--input 清单文件或 --keyword 关键词。", file=sys.stderr)
                 return 2
             client = _make_client(args.via)
             for t in targets:
                 iid, name = t["item_id"], t.get("name", "")
                 store.upsert_product("taobao", iid, item_name=name)
-                reviews, pages = client.fetch_item_reviews(iid, max_pages=args.pages)
+                reviews, pages = client.fetch_item_reviews(iid, max_pages=max_pages)
                 saved = store.upsert_reviews("taobao", iid, reviews)
                 store.record_run("taobao", iid, pages, saved, "ok")
                 print(json.dumps({"item_id": iid, "pages": pages, "saved": saved}, ensure_ascii=False))

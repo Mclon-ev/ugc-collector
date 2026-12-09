@@ -12,7 +12,7 @@ from ugc_collector.bridge import BridgeServer
 from ugc_collector.douyin import parse_dy_comments, parse_dy_search_videos
 from ugc_collector.mtop import RiskTriggeredError, build_mtop_url, check_risk_text, is_token_error, token_of
 from ugc_collector.storage import ReviewStore
-from ugc_collector.taobao import parse_input_items, parse_rate_list
+from ugc_collector.taobao import parse_input_items, parse_rate_list, parse_taobao_search_items
 from ugc_collector.xhs import parse_xhs_comments, parse_xhs_search_notes
 
 
@@ -211,6 +211,55 @@ class CoreTests(unittest.TestCase):
         }, video_desc="示例转运珠开箱")
         self.assertEqual(len(comments), 1)
         self.assertEqual(comments[0]["content"], "克重多少")
+
+    def test_taobao_search_parser_and_mcp_keyword(self):
+        from unittest.mock import patch
+        from ugc_collector.mcp_server import build_mcp
+
+        parsed = parse_taobao_search_items({
+            "data": {
+                "items": [
+                    {"item_id": "1001", "title": "足金转运珠", "shop_name": "官方旗舰店", "price": "599", "sales": "100+"},
+                    {"item_id": "1001", "title": "重复商品应去重"},
+                    {"item_id": "bad_id", "title": "非法ID应过滤"},
+                    {"item_id": "1002", "title": "黄金手串", "shop_name": "品牌店"},
+                ]
+            }
+        })
+        self.assertEqual([x["item_id"] for x in parsed], ["1001", "1002"])
+        self.assertEqual(parsed[0]["shop_name"], "官方旗舰店")
+
+        class FakeClient:
+            def search_items(self, keyword, sort="default", timeout=35.0):
+                self.last_search = (keyword, sort)
+                if sort == "invalid":
+                    raise ValueError("不支持的排序方式")
+                return [
+                    {"item_id": "1001", "title": "足金转运珠", "shop_name": "官方旗舰店"},
+                    {"item_id": "1002", "title": "黄金手串", "shop_name": "品牌店"},
+                ]
+
+            def fetch_item_reviews(self, item_id, max_pages=3):
+                if item_id == "1001":
+                    raise RuntimeError("商品暂无评价")
+                return ([{"review_id": "r1002", "user_nick": "u1", "content": "好看"}], 1)
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "kw.db"
+            mcp = build_mcp(db_path=db_path)
+            tool_fn = mcp._tool_manager._tools["ugc_fetch_taobao"].fn
+            with patch("ugc_collector.mcp_server.BridgeTaobaoRateClient", return_value=FakeClient()):
+                res = json.loads(tool_fn(keyword="转运珠", sort="sale-desc"))
+            self.assertEqual(res["platform"], "taobao")
+            self.assertEqual(res["keyword"], "转运珠")
+            self.assertEqual(res["sort"], "sale-desc")
+            self.assertEqual(len(res["results"]), 2)
+            self.assertEqual(res["results"][0]["saved"], 0)
+            self.assertIn("error", res["results"][0])
+            self.assertEqual(res["results"][1]["saved"], 1)
 
 
 if __name__ == "__main__":

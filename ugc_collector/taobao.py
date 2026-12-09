@@ -25,6 +25,30 @@ from .mtop import (
 
 RATE_API = "mtop.taobao.rate.detaillist.get"
 RATE_VERSION = "6.0"
+TAOBAO_SORT_OPTIONS = ("default", "sale-desc", "price-asc", "price-desc")
+
+
+def parse_taobao_search_items(resp_json: dict[str, Any]) -> list[dict[str, Any]]:
+    data = resp_json.get("data") or {}
+    raw_items = data.get("items") or resp_json.get("items") or []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        iid = str(item.get("item_id") or item.get("nid") or "").strip()
+        if not iid or not iid.isdigit() or iid in seen:
+            continue
+        seen.add(iid)
+        out.append({
+            "item_id": iid,
+            "title": str(item.get("title") or "").strip(),
+            "shop_name": str(item.get("shop_name") or item.get("nick") or "").strip(),
+            "price": str(item.get("price") or "").strip(),
+            "sales": str(item.get("sales") or "").strip(),
+            "item_url": str(item.get("item_url") or f"https://item.taobao.com/item.htm?id={iid}").strip(),
+        })
+    return out
 
 
 def load_taobao_cookies() -> dict[str, str]:
@@ -172,6 +196,20 @@ class BridgeTaobaoRateClient:
         if not res.get("ok"):
             raise RuntimeError(res.get("error") or "扩展桥自检失败")
         return res.get("doctor") or {}
+
+    def search_items(self, keyword: str, sort: str = "default", timeout: float = 35.0) -> list[dict[str, Any]]:
+        if sort not in TAOBAO_SORT_OPTIONS:
+            raise ValueError(f"不支持的排序方式: {sort}（可选：{', '.join(TAOBAO_SORT_OPTIONS)}）")
+        res = self.bridge.request("taobao_search", {"keyword": keyword, "sort": sort}, timeout=timeout)
+        if not res.get("ok"):
+            err = str(res.get("error") or "淘宝关键词搜索失败")
+            check_risk_text(err, page_url=str(res.get("page_url") or ""))
+            raise RuntimeError(err)
+        text = str(res.get("text") or "")
+        if text:
+            check_risk_text(text, page_url=str(res.get("page_url") or ""))
+        data = res.get("json") or (json.loads(text) if text else {})
+        return parse_taobao_search_items(data)
 
     def fetch_page(self, item_id: str, page_no: int = 1, page_size: int = 20, timeout: float = 30.0) -> dict[str, Any]:
         res = self.bridge.request(

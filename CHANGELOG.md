@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.0 (2026-12-09)
+
+### 新增功能
+- **淘宝/天猫关键词搜索采集**：扩展新增 `taobao_search` 任务支持自动打开 `s.taobao.com/search` 并提取商品列表，支持排序方式（`default` 综合 / `sale-desc` 销量降序 / `price-asc` 价格升序 / `price-desc` 价格降序）。
+- **统一入口复用**：CLI `fetch` 新增 `--keyword`、`--items`（默认 10）、`--sort` 参数（关键词模式默认每品抓 3 页评论）；MCP `ugc_fetch_taobao` 同步支持 `keyword`、`items`、`pages`、`sort` 参数，单品非风控异常跳过、风控/滑块/登录异常立即中断并透传验证链接。
+
 ## v0.2.2 (2026-12-03)
 
 ### 优化与修复

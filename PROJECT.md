@@ -7,7 +7,7 @@
 - **项目名称**：`UGC-Cllector`
 - **GitHub 仓库**：`https://github.com/Mclon-ev/ugc-collector.git`
 - **本地仓库路径**：`/Users/kommmmm/.gemini/antigravity/scratch/ugc-collector`
-- **当前版本**：`v0.2.2`（已发布 GitHub Tag 与 Release，含 `ugc-collector-extension-v0.2.2.zip`）
+- **当前版本**：`v0.3.0`（开发中 / 待合并 PR）
 - **核心定位**：三平台（淘宝/天猫 + 小红书 + 抖音）只读品牌舆情与商品评论（VOC）采集分析工具，采用「本地 Chrome 扩展取数桥 + 本地 Python/SQLite + MCP/Skill」架构。
 
 ---
@@ -41,6 +41,7 @@
 
 - **`v0.2.0`**：实现淘宝/小红书/抖音跨平台并发（共享 Bridge + SQLite WAL + 扩展按平台轮询）；新增滑块/风控验证 URL 输出；优化小红书单标签复用、自动滚动与单条容错；提供 `./scripts/install.sh` 一键接入脚本。
 - **`v0.2.1`**：在 `SKILL.md` 中固化统一、数据驱动的 Markdown 舆情分析报告输出模板（支持按数据源动态汇总与缺省省略）。
+- **`v0.3.0`**：新增淘宝/天猫关键词搜索采集（支持综合 / 销量降序 / 价格升降序排序，默认抓前 10 个商品各 3 页评论，单品非风控异常跳过、风控立即中断），复用 CLI `fetch --keyword` 与 MCP `ugc_fetch_taobao` 入口。
 - **`v0.2.2`**：新增采集结束后自动清理新增标签页功能（`sessionBaselineTabs` + `cleanup_tabs`），避免测试或采集后残留大量网页；发布 GitHub Release `v0.2.2`。
 
 ---
@@ -60,7 +61,7 @@
 
 ## 5. 待办需求（Backlog）
 
-- **淘宝关键词搜索采集**：目前淘宝采集仅支持指定 `--item-id` 或 `--input`（CSV/Excel 商品列表），尚不支持按关键词直接搜索商品并抓取评论。待用户梳理确认淘宝关键词搜索筛选条件后，基于新分支发起需求实现与 PR。
+- 暂无阻塞待办（淘宝关键词搜索采集已在 `v0.3.0` 实现）。
 
 ---
 

@@ -34,13 +34,40 @@ def build_mcp(db_path: Path = DEFAULT_DB_PATH) -> MCPServer:
             client.close()
 
     @mcp.tool()
-    def ugc_fetch_taobao(item_ids: list[str], pages: int = 3) -> str:
-        """抓取指定淘宝/天猫商品 ID 列表的评价并去重存入本地 SQLite。"""
+    def ugc_fetch_taobao(
+        item_ids: list[str] | None = None,
+        keyword: str = "",
+        items: int = 10,
+        pages: int = 3,
+        sort: str = "default",
+    ) -> str:
+        """抓取淘宝/天猫商品评价并去重存入本地 SQLite（支持指定 item_ids，或按 keyword 搜索前 N 个商品；sort 可选 default / sale-desc / price-asc / price-desc）。"""
+        if not item_ids and not keyword.strip():
+            return json.dumps({"ok": False, "error": "请提供 item_ids 或 keyword"}, ensure_ascii=False)
         store = ReviewStore(db_path)
         client = BridgeTaobaoRateClient()
         results = []
         try:
-            for iid in item_ids:
+            if keyword.strip():
+                found = client.search_items(keyword.strip(), sort=sort)[:items]
+                for idx, item in enumerate(found):
+                    iid, title, shop = item["item_id"], item.get("title", ""), item.get("shop_name", "")
+                    store.upsert_product("taobao", iid, item_name=title, shop_name=shop)
+                    try:
+                        reviews, p = client.fetch_item_reviews(iid, max_pages=pages)
+                        saved = store.upsert_reviews("taobao", iid, reviews)
+                        store.record_run("taobao", iid, p, saved, "ok")
+                        results.append({"item_id": iid, "title": title, "shop_name": shop, "pages": p, "saved": saved})
+                    except Exception as exc:
+                        if _is_risk_error(str(exc)):
+                            raise
+                        store.record_run("taobao", iid, 0, 0, "error", str(exc))
+                        results.append({"item_id": iid, "title": title, "shop_name": shop, "error": str(exc), "saved": 0})
+                    if idx + 1 < len(found):
+                        time.sleep(random.uniform(1.5, 3.0))
+                return json.dumps({"platform": "taobao", "keyword": keyword.strip(), "sort": sort, "results": results}, ensure_ascii=False)
+
+            for iid in item_ids or []:
                 sid = str(iid).strip()
                 if not sid:
                     continue

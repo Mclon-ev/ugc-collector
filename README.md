@@ -108,10 +108,11 @@ env = { PYTHONUTF8 = "1" }
 ## 三、命令行直接用法（可选）
 
 ```bash
-# 1. 淘宝商品评论（单品或批量 CSV/Excel）
+# 1. 淘宝商品评论（单品、批量清单或关键词搜索）
 ./scripts/ugc.sh --via bridge doctor
 ./scripts/ugc.sh --via bridge fetch --item-id 123456789012 --pages 3
 ./scripts/ugc.sh --via bridge fetch --input items.csv --pages 3
+./scripts/ugc.sh --via bridge fetch --keyword "示例品牌 转运珠" --items 10 --pages 3 --sort sale-desc
 
 # 2. 小红书 / 抖音 UGC
 ./scripts/ugc.sh xhs-fetch --keyword "示例关键词" --notes 5 --pages 1
