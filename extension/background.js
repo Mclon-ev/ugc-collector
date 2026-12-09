@@ -54,37 +54,56 @@ async function getTaobaoCookieMap() {
   return map;
 }
 
-async function getTaobaoTabId() {
-  const tabs = await chrome.tabs.query({ url: ["https://*.taobao.com/*", "https://*.tmall.com/*"] });
-  if (!tabs.length) {
-    throw new Error("未找到已打开的淘宝/天猫网页标签页，请先在 Chrome 打开 https://www.taobao.com 并登录。");
-  }
-  const searchTab = tabs.find((t) => t.url && t.url.includes("s.taobao.com/search"));
-  const active = tabs.find((t) => t.active);
-  return (searchTab || active || tabs[0]).id;
-}
+let taobaoWorkerWindowId = null;
+let taobaoWorkerTabId = null;
 
-async function focusTab(tabId) {
-  const tab = await chrome.tabs.update(tabId, { active: true });
-  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
-  return tab;
+async function getTaobaoWorkerTab(initialUrl = "https://www.taobao.com/") {
+  if (taobaoWorkerTabId !== null) {
+    try {
+      const existing = await chrome.tabs.get(taobaoWorkerTabId);
+      if (existing && existing.windowId === taobaoWorkerWindowId) {
+        const win = await chrome.windows.get(taobaoWorkerWindowId);
+        if (win && win.state !== "minimized") {
+          return { tabId: existing.id, tab: existing, created: false };
+        }
+      }
+    } catch {}
+    taobaoWorkerTabId = null;
+    taobaoWorkerWindowId = null;
+  }
+
+  const win = await chrome.windows.create({
+    url: initialUrl,
+    focused: false,
+    width: 1180,
+    height: 860,
+    type: "normal",
+  });
+  const tab = win && win.tabs && win.tabs[0];
+  if (!tab || !tab.id) {
+    throw new Error("无法创建独立的淘宝采集窗口，请检查 Chrome 窗口权限。");
+  }
+  taobaoWorkerWindowId = win.id;
+  taobaoWorkerTabId = tab.id;
+  return { tabId: tab.id, tab, created: true };
 }
 
 async function handleTaobaoSearch(params) {
   const { keyword, sort = "default" } = params;
-  const tabId = await getTaobaoTabId();
   const qs = new URLSearchParams({ q: String(keyword || "") });
   if (sort && sort !== "default") {
     qs.set("sort", String(sort));
   }
   const targetUrl = `https://s.taobao.com/search?${qs.toString()}`;
 
-  const tab = await focusTab(tabId);
+  const { tabId, tab, created } = await getTaobaoWorkerTab(targetUrl);
   const currentUrl = tab && tab.url ? tab.url : "";
   const encodedKw = encodeURIComponent(String(keyword || ""));
   const sameSort = !sort || sort === "default" ? !currentUrl.includes("sort=") : currentUrl.includes(`sort=${encodeURIComponent(sort)}`);
-  const alreadyOnSearch = currentUrl.includes("s.taobao.com/search") && currentUrl.includes(encodedKw) && sameSort;
-  if (!alreadyOnSearch) {
+  const alreadyOnSearch = !created && currentUrl.includes("s.taobao.com/search") && currentUrl.includes(encodedKw) && sameSort;
+  if (created) {
+    await new Promise((r) => setTimeout(r, 2500));
+  } else if (!alreadyOnSearch) {
     await chrome.tabs.update(tabId, { url: targetUrl, active: true });
     await new Promise((r) => setTimeout(r, 2500));
   }
@@ -364,20 +383,31 @@ async function taobaoReviewPage(item_id, max_pages, delay_ms, inspectOnly) {
 }
 
 async function handleTaobaoPageReviews({ item_id, max_pages = 5, delay_ms = 2000 }) {
-  const tabId = await getTaobaoTabId();
-  await focusTab(tabId);
+  const targetUrl = 'https://detail.tmall.com/item.htm?id=' + encodeURIComponent(item_id);
+  const { tabId, created } = await getTaobaoWorkerTab(targetUrl);
   const run = async inspectOnly => {
     const [out] = await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN",
       func: taobaoReviewPage, args: [String(item_id), max_pages, delay_ms, inspectOnly] });
     return out?.result;
   };
-  let state = await run(true);
-  if (state?.error) return state;
-  if (!state?.sameItem) await chrome.tabs.update(tabId, { url: 'https://detail.tmall.com/item.htm?id=' + encodeURIComponent(item_id), active: true });
-  const deadline = Date.now() + 12000;
+  let state = null;
+  if (!created) {
+    try {
+      state = await run(true);
+    } catch {}
+    if (state?.error) return state;
+    if (!state?.sameItem) {
+      await chrome.tabs.update(tabId, { url: targetUrl, active: true });
+    }
+  }
+  const deadline = Date.now() + 14000;
   while (!state?.ready && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 250));
-    state = await run(true);
+    try {
+      state = await run(true);
+    } catch {
+      state = null;
+    }
     if (state?.error) return state;
   }
   if (state?.ready) {
