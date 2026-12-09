@@ -4,15 +4,16 @@ import threading
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 from openpyxl import load_workbook
 
 from ugc_collector.bridge import BridgeServer
 from ugc_collector.douyin import parse_dy_comments, parse_dy_search_videos
-from ugc_collector.mtop import RiskTriggeredError, build_mtop_url, check_risk_text, is_token_error, token_of
+from ugc_collector.mtop import LoginRequiredError, RiskTriggeredError, build_mtop_url, check_risk_text, is_token_error, token_of
 from ugc_collector.storage import ReviewStore
-from ugc_collector.taobao import parse_input_items, parse_rate_list, parse_taobao_search_items
+from ugc_collector.taobao import BridgeTaobaoRateClient, parse_input_items, parse_rate_list, parse_taobao_search_items
 from ugc_collector.xhs import parse_xhs_comments, parse_xhs_search_notes
 
 
@@ -27,6 +28,67 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(is_token_error({"ret": ["FAIL_SYS_TOKEN_EXOIRED::令牌过期"]}))
         with self.assertRaises(RiskTriggeredError):
             check_risk_text("{\"ret\":[\"RGV587_ERROR::SM::哎哟喂,被挤爆啦\"]}")
+
+    def page_client(self, result):
+        with patch("ugc_collector.taobao.acquire_bridge") as acquire:
+            client = BridgeTaobaoRateClient()
+        client.bridge.request.return_value = result
+        return client
+
+    def test_taobao_page_hook(self):
+        rate = {"id": 1, "rateContent": "款式好", "displayUserNick": "甲"}
+        pc = {"rateDetail": {"rateList": [rate]}}
+        standard = {"data": {"rateList": [rate]}}
+        self.assertEqual(parse_rate_list(standard), parse_rate_list(pc))
+        client = self.page_client({"ok": True, "pages_fetched": 2, "raw_pages": [
+            json.dumps(pc), {"data": {"feedRateList": [{"id": 2, "feedback": "发货快"}]}}]})
+        reviews, pages = client.fetch_item_reviews("123", max_pages=4, delay_range=(1.5, 3))
+        client.bridge.request.assert_called_once_with("taobao_page_reviews",
+            {"item_id": "123", "max_pages": 4, "delay_ms": 1500}, timeout=88.0)
+        self.assertEqual(pages, 2)
+        self.assertEqual([r["review_id"] for r in reviews], ["1", "2"])
+        self.assertEqual(reviews[0]["user_nick"], "甲")
+
+    def test_taobao_page_dom(self):
+        card = {"content": " 做工好 ", "author": "乙", "date": "2026-12-01", "sku": "金色",
+                "append_content": "戴着舒服", "images_count": 1, "image_urls": ["pic.jpg"]}
+        client = self.page_client({"ok": True, "pages_fetched": 1, "dom_reviews": [card, {"content": " "}]})
+        reviews, pages = client.fetch_item_reviews("123", max_pages=1)
+        self.assertEqual(pages, 1)
+        self.assertEqual(len(reviews), 1)
+        rid = reviews[0]["review_id"]
+        self.assertTrue(rid)
+        self.assertEqual(reviews[0], {"review_id": rid, "content": "做工好", "user_nick": "乙",
+            "rate_date": "2026-12-01", "sku_info": "金色", "append_content": "戴着舒服",
+            "append_days": None, "image_urls": ["pic.jpg"], "reply_content": "", "raw": card})
+        self.assertEqual(client.fetch_item_reviews("123")[0], reviews)
+        self.assertNotEqual(client.fetch_item_reviews("124")[0][0]["review_id"], rid)
+
+    def test_taobao_page_merge(self):
+        page = {"comments": [{"rateId": "1", "content": "做工 好", "userNick": "原作者"}]}
+        client = self.page_client({"ok": True, "pages_fetched": 2, "raw_pages": [page, page],
+            "dom_reviews": [{"content": "做工  好"}, {"review_id": "1", "content": "截断"},
+                            {"review_id": "2", "content": "独立评价"}]})
+        rows, pages = client.fetch_item_reviews("123")
+        self.assertEqual(pages, 2)
+        self.assertEqual([(r["review_id"], r["user_nick"]) for r in rows], [("1", "原作者"), ("2", "")])
+
+    def test_taobao_page_gates(self):
+        url = "https://detail.tmall.com/item.htm?id=123"
+        for field in ("error", "text", "raw_pages"):
+            for marker, error in (("FAIL_SYS_SESSION_EXPIRED", LoginRequiredError),
+                                  ("RGV587", RiskTriggeredError), ("访问受限", RiskTriggeredError)):
+                with self.subTest(field=field, marker=marker):
+                    payload = {"ret": [marker]}
+                    result = {"ok": field != "error", "pages_fetched": 1, "page_url": url,
+                              field: [payload] if field == "raw_pages" else json.dumps(payload, ensure_ascii=False)}
+                    with self.assertRaises(error) as ctx:
+                        self.page_client(result).fetch_item_reviews("123")
+                    self.assertIn(url, str(ctx.exception))
+        with self.assertRaises(LoginRequiredError):
+            self.page_client({"ok": False, "page_url": "https://login.taobao.com/"}).fetch_item_reviews("123")
+        with self.assertRaisesRegex(RuntimeError, "商品详情页未就绪"):
+            self.page_client({"ok": False, "error": "商品详情页未就绪"}).fetch_item_reviews("123")
 
     def test_store_dedup_and_excel_export(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -213,7 +275,6 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(comments[0]["content"], "克重多少")
 
     def test_taobao_search_parser_and_mcp_keyword(self):
-        from unittest.mock import patch
         from ugc_collector.mcp_server import build_mcp
 
         parsed = parse_taobao_search_items({

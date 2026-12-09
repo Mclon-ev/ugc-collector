@@ -7,7 +7,7 @@
 - **项目名称**：`UGC-Cllector`
 - **GitHub 仓库**：`https://github.com/Mclon-ev/ugc-collector.git`
 - **本地仓库路径**：`/Users/kommmmm/.gemini/antigravity/scratch/ugc-collector`
-- **当前版本**：`v0.3.0`（开发中 / 待合并 PR）
+- **当前版本**：`v0.3.1`（开发中 / 待合并 PR）
 - **核心定位**：三平台（淘宝/天猫 + 小红书 + 抖音）只读品牌舆情与商品评论（VOC）采集分析工具，采用「本地 Chrome 扩展取数桥 + 本地 Python/SQLite + MCP/Skill」架构。
 
 ---
@@ -41,6 +41,7 @@
 
 - **`v0.2.0`**：实现淘宝/小红书/抖音跨平台并发（共享 Bridge + SQLite WAL + 扩展按平台轮询）；新增滑块/风控验证 URL 输出；优化小红书单标签复用、自动滚动与单条容错；提供 `./scripts/install.sh` 一键接入脚本。
 - **`v0.2.1`**：在 `SKILL.md` 中固化统一、数据驱动的 Markdown 舆情分析报告输出模板（支持按数据源动态汇总与缺省省略）。
+- **`v0.3.1`**：淘宝扩展桥使用 `taobao_page_reviews` 在详情页打开评价并翻页，合并网络响应和 DOM 评价卡片，同条评价优先保留接口数据；旧版 `taobao_rate` 仍可调用。
 - **`v0.3.0`**：新增淘宝/天猫关键词搜索采集（支持综合 / 销量降序 / 价格升降序排序，默认抓前 10 个商品各 3 页评论，单品非风控异常跳过、风控立即中断），复用 CLI `fetch --keyword` 与 MCP `ugc_fetch_taobao` 入口。
 - **`v0.2.2`**：新增采集结束后自动清理新增标签页功能（`sessionBaselineTabs` + `cleanup_tabs`），避免测试或采集后残留大量网页；发布 GitHub Release `v0.2.2`。
 
@@ -55,7 +56,7 @@
 - **本地已采集数据（`/Users/kommmmm/.ugc-collector/ugc.db`）**：
   - 关键词 `曼卡龙 转运珠` 已完成采集与去重入库，共 **191 条**有效相关评论（抖音：31 条视频共 107 条评论；小红书：13 篇笔记共 84 条评论）。
 - **测试命令**：
-  - `uv run python -m unittest tests/test_core.py`（当前共 8 个单元测试；因包含本地 socket 通信测试 `test_bridge_server_roundtrip`，在沙箱中需开启 `BypassSandbox: true` 运行）。
+  - `uv run python -m unittest tests/test_core.py`（因包含本地 socket 通信测试 `test_bridge_server_roundtrip`，在沙箱中需开启 `BypassSandbox: true` 运行）。
 
 ---
 
